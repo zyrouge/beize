@@ -29,7 +29,7 @@ Root `package.json` provides Node scripts wrapping CMake. `cmake` must be availa
 - `npm run build:shared` — configure with `-DBEIZE_BUILD_SHARED=ON` and build in `build/`.
 - `npm run rebuild` — clean, configure (shared `OFF`), then build.
 - `npm run clean` — remove `build/`.
-- `npm run start` — run the built CLI, forwarding extra arguments after `--`. It locates the first existing executable among `build/beize_cli` (single-config) and `build/Debug/beize_cli`, `build/Release/beize_cli`, `build/RelWithDebInfo/beize_cli`, `build/MinSizeRel/beize_cli` (multi-config), inherits stdio, and exits with the child's status; it errors and exits `1` if no executable is found.
+- `npm run start` — run `./build/beize_cli`, forwarding extra arguments after `--`. Requires a POSIX shell and a single-configuration CMake generator with the executable at `build/beize_cli`; multi-configuration generators (executables under `build/<Config>/`) and native Windows shells/`.exe` builds are unsupported, so run the built executable directly in those cases.
 
 ## C11 and Warnings
 
