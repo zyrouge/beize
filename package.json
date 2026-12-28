@@ -3,12 +3,12 @@
     "version": "0.0.1",
     "private": true,
     "scripts": {
-        "configure": "cmake -S . -B build",
+        "configure": "cmake -S . -B build -DBEIZE_BUILD_SHARED=OFF",
         "build": "cmake --build build",
         "build:shared": "cmake -S . -B build -DBEIZE_BUILD_SHARED=ON && cmake --build build",
         "rebuild": "npm run clean && npm run configure && npm run build",
         "clean": "cmake -E rm -rf build",
-        "start": "./build/beize_cli"
+        "start": "node -e 'const fs=require(\"fs\"),cp=require(\"child_process\"),p=process.argv.slice(1),b=[\"beize_cli\",\"Debug/beize_cli\",\"Release/beize_cli\",\"RelWithDebInfo/beize_cli\",\"MinSizeRel/beize_cli\"].map(x=>\"build/\"+x).find(fs.existsSync);if(!b){console.error(\"beize_cli not found in build/; run npm run build first\");process.exit(1)}const r=cp.spawnSync(b,p,{stdio:\"inherit\"});process.exit(r.status===null?1:r.status)'"
     },
     "author": "Zyrouge",
     "license": "GPL-3.0"

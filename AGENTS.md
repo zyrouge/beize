@@ -24,12 +24,12 @@ Beize v1 is a C11/CMake rewrite of the Beize script language. CMake defines:
 
 Root `package.json` provides Node scripts wrapping CMake. `cmake` must be available on `PATH`:
 
-- `npm run configure` — configure into `build/`.
+- `npm run configure` — configure into `build/` with `-DBEIZE_BUILD_SHARED=OFF`.
 - `npm run build` — build the configured targets.
-- `npm run build:shared` — configure with `-DBEIZE_BUILD_SHARED=ON` and build.
-- `npm run rebuild` — clean, configure, then build.
+- `npm run build:shared` — configure with `-DBEIZE_BUILD_SHARED=ON` and build in `build/`.
+- `npm run rebuild` — clean, configure (shared `OFF`), then build.
 - `npm run clean` — remove `build/`.
-- `npm run start` — run `./build/beize_cli`.
+- `npm run start` — run the built CLI, forwarding extra arguments after `--`. It locates the first existing executable among `build/beize_cli` (single-config) and `build/Debug/beize_cli`, `build/Release/beize_cli`, `build/RelWithDebInfo/beize_cli`, `build/MinSizeRel/beize_cli` (multi-config), inherits stdio, and exits with the child's status; it errors and exits `1` if no executable is found.
 
 ## C11 and Warnings
 
@@ -46,8 +46,9 @@ Root `package.json` provides Node scripts wrapping CMake. `cmake` must be availa
 
 ## Naming Conventions
 
-- Functions and types use the `beize_` prefix (for example `beize_chunk`, `beize_chunk_init`).
-- Constants, macros, and enum values use the `BEIZE_` prefix (for example `BEIZE_OP_RETURN`, `BEIZE_BUILD_SHARED`).
+- These conventions apply to new code.
+- Functions and types use the `beize_` prefix (for example `beize_chunk`, `beize_chunk_init`). Existing exceptions are `darrary_grow_impl` and `darrary_reallocate_impl`.
+- Constants, macros, and enum values use the `BEIZE_` prefix (for example `BEIZE_OP_RETURN`, `BEIZE_BUILD_SHARED`). Existing exceptions are the `DARRAY_GROW_CAPACITY`, `DARRAY_GROW`, and `DARRAY_FREE` macros in `include/common/darray.h`.
 
 ## Commits and Branches
 
@@ -60,12 +61,12 @@ Root `package.json` provides Node scripts wrapping CMake. `cmake` must be availa
 These issues are pre-existing and were verified against commit `8f7074a`. Do not fix them as part of unrelated setup tasks.
 
 - Headers under `include/` use include guards without defining the guard macro (for example `#ifndef BEIZE_CHUNK` ... `#endif` with no `#define`), so the guards are ineffective.
-- `target_include_directories` only adds `include/`, but sources include headers such as `"chunk.h"`, `"darray.h"`, `"constant.h"`, `"disassembler.h"`, and `"op_code.h"`, and headers include `"types.h"`; a clean configure/build fails to resolve these includes.
+- `target_include_directories` only adds `include/`, so top-level includes such as `"chunk.h"`, `"darray.h"`, `"constant.h"`, `"disassembler.h"`, and `"op_code.h"` from `src/` and `include/compiler/` are unresolved because no include directory matches. Sibling includes of `"types.h"` under `include/common/` resolve relative to the including header's directory.
 - `include/common/darray.h` declares `darrary_grow_impl` (typo `darrary`), while `DARRAY_GROW` calls `darrary_reallocate_impl` (undefined) and `DARRAY_FREE` calls `reallocate` (undefined).
 - `src/common/chunk.c` defines `int beize_chunk_append` while `include/common/chunk.h` declares `void beize_chunk_append`; it also assigns the result of `DARRAY_GROW(int, ...)` to a `uint8_t*`.
 - `src/common/constant.c` references undefined `beize_constant_init`, uses `return -1` in a `void` function, passes type `uint8_t` to `DARRAY_GROW` for `beize_constant*`, has unused parameter `line`, and has a mismatched `DARRAY_FREE` type.
 - `src/common/darray.c` has unused parameter `old_size`.
-- `src/common/op_code.c` is an empty translation unit (ISO C forbids this under `-Wpedantic`).
+- `src/common/op_code.c` is an empty translation unit, which triggers a `-Wpedantic` warning (not necessarily a fatal error unless warnings are treated as errors).
 - `src/compiler/disassembler.c` calls `beize_disassemble_instruction_write` before its static definition, passes wrong arguments to `vfprintf` (should be `fprintf` or a `va_list` variant), and narrows `chunk->lines[offset]` from `int` to `uint8_t`.
 - `src/cli/main.c` has unused parameters `argc` and `argv`.
 - `cmake` and `clang-format` are not installed in the agent environment; `npm` and `node` are available.
@@ -74,4 +75,4 @@ These issues are pre-existing and were verified against commit `8f7074a`. Do not
 
 - Do not make C or CMake changes when the task is limited to Node/repository setup; do not fix the baseline errors above in such tasks.
 - Never push to `v1` or `main` without explicit approval.
-- In this environment `npm install --package-lock-only` and `npm run` are the available verification steps, because `cmake` and `clang-format` are unavailable.
+- In this environment `cmake` and `clang-format` are unavailable. `npm install --package-lock-only` and `npm run` cover manifest and script checks, and GCC syntax checks (for example `gcc -std=c11 -Wall -Wextra -Wpedantic -fsyntax-only <file.c>`) are available for C sources; baseline include errors still reproduce on unmodified sources.
