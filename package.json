@@ -1,0 +1,15 @@
+{
+    "name": "@zyrouge/beize",
+    "version": "0.0.1",
+    "private": true,
+    "scripts": {
+        "configure": "cmake -S . -B build",
+        "build": "cmake --build build",
+        "build:shared": "cmake -S . -B build -DBEIZE_BUILD_SHARED=ON && cmake --build build",
+        "rebuild": "npm run clean && npm run configure && npm run build",
+        "clean": "cmake -E rm -rf build",
+        "start": "./build/beize_cli"
+    },
+    "author": "Zyrouge",
+    "license": "GPL-3.0"
+}
