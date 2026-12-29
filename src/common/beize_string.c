@@ -152,21 +152,35 @@ int beize_string_builder_append_bytes(beize_string_builder* builder, const uint8
     if (builder->bytes != NULL) {
         uintptr_t builder_start = (uintptr_t)builder->bytes;
         uintptr_t source_start = (uintptr_t)bytes;
-        if (source_start >= builder_start && (source_start - builder_start) < (uintptr_t)builder->capacity) {
-            aliases_builder = true;
-            source_offset = (size_t)(source_start - builder_start);
+        if (source_start >= builder_start) {
+            uintptr_t offset = source_start - builder_start;
+            if (offset < (uintptr_t)builder->capacity) {
+                source_offset = (size_t)offset;
+                if (length > builder->capacity - source_offset) {
+                    return -1;
+                }
+                aliases_builder = true;
+            }
         }
     }
+    size_t old_length = builder->length;
     if (beize_string_builder_reserve(builder, length) != 0) {
         return -1;
     }
     if (aliases_builder) {
         bytes = builder->bytes + source_offset;
     }
-    for (size_t i = 0; i < length; i++) {
-        builder->bytes[builder->length + i] = bytes[i];
+    uint8_t* destination = builder->bytes + old_length;
+    if (aliases_builder && destination > bytes) {
+        for (size_t i = length; i > 0; i--) {
+            destination[i - 1] = bytes[i - 1];
+        }
+    } else {
+        for (size_t i = 0; i < length; i++) {
+            destination[i] = bytes[i];
+        }
     }
-    builder->length += length;
+    builder->length = old_length + length;
     return 0;
 }
 

@@ -313,6 +313,34 @@ static void test_string_builder_self_append(void) {
     CHECK(builder.length == sizeof(expected_slice) - 1);
     CHECK(builder.length == sizeof(expected_slice) - 1 && memcmp(builder.bytes, expected_slice, sizeof(expected_slice) - 1) == 0);
     beize_string_builder_free(&builder);
+
+    const uint8_t alphabet16[] = "abcdefghijklmnop";
+    beize_string_builder_init(&builder);
+    CHECK(beize_string_builder_append_bytes(&builder, alphabet16, 16) == 0);
+    CHECK(builder.length == 16 && builder.capacity == 16);
+    builder.length = 8;
+    CHECK(beize_string_builder_append_bytes(&builder, builder.bytes + 2, 8) == 0);
+    const uint8_t expected_overlap[] = "abcdefghcdefghij";
+    CHECK(builder.length == 16);
+    CHECK(builder.length == 16 && memcmp(builder.bytes, expected_overlap, 16) == 0);
+    beize_string_builder_free(&builder);
+
+    beize_string_builder_init(&builder);
+    CHECK(beize_string_builder_append_bytes(&builder, alphabet16, 16) == 0);
+    builder.length = 10;
+    CHECK(beize_string_builder_append_bytes(&builder, builder.bytes + 4, 8) == 0);
+    const uint8_t expected_overlap_grow[] = "abcdefghijefghijkl";
+    CHECK(builder.length == 18);
+    CHECK(builder.length == 18 && memcmp(builder.bytes, expected_overlap_grow, 18) == 0);
+    beize_string_builder_free(&builder);
+
+    beize_string_builder_init(&builder);
+    CHECK(beize_string_builder_append_bytes(&builder, alphabet, 8) == 0);
+    CHECK(builder.length == 8 && builder.capacity == 8);
+    CHECK(beize_string_builder_append_bytes(&builder, builder.bytes + 4, 8) == -1);
+    CHECK(builder.length == 8 && builder.capacity == 8);
+    CHECK(memcmp(builder.bytes, alphabet, 8) == 0);
+    beize_string_builder_free(&builder);
 }
 
 static void test_darray_growth_overflow(void) {
@@ -345,6 +373,25 @@ static void test_darray_growth_overflow(void) {
         } else {
             DARRAY_FREE(uint64_t, valid, 4);
         }
+    }
+
+    const size_t huge_capacity = SIZE_MAX / 2 + 2;
+    CHECK(DARRAY_GROW_CAPACITY(huge_capacity) == 0);
+    CHECK(DARRAY_GROW_CAPACITY(SIZE_MAX) == 0);
+    CHECK(DARRAY_GROW_CAPACITY((size_t)8) == (size_t)16);
+    uint64_t* live = DARRAY_GROW(uint64_t, NULL, 0, 4);
+    CHECK(live != NULL);
+    if (live != NULL) {
+        for (size_t i = 0; i < 4; i++) {
+            live[i] = (uint64_t)(i + 1);
+        }
+        uint64_t* wrapped_growth = DARRAY_GROW(uint64_t, live, 4, DARRAY_GROW_CAPACITY(huge_capacity));
+        CHECK(wrapped_growth == NULL);
+        CHECK(live[0] == 1 && live[3] == 4);
+        uint64_t* shrunk = DARRAY_GROW(uint64_t, live, 4, 2);
+        CHECK(shrunk == NULL);
+        CHECK(live[0] == 1 && live[3] == 4);
+        DARRAY_FREE(uint64_t, live, 4);
     }
 }
 
@@ -1290,11 +1337,11 @@ static void* beize_thread_compile(void* argument) {
     return NULL;
 }
 
-static void run_constrained_compile(const char* name, char* source) {
+static void run_stack_compile(const char* name, char* source, size_t stack_size, bool expect_compiled, const char* expected_message_part) {
     beize_thread_compile_job job;
     job.source = source;
     job.length = strlen(source);
-    job.compiled = true;
+    job.compiled = false;
     job.error.line = 0;
     job.error.column = 0;
     job.error.message = NULL;
@@ -1303,7 +1350,7 @@ static void run_constrained_compile(const char* name, char* source) {
     bool attributes_ready = pthread_attr_init(&attributes) == 0;
     CHECK(attributes_ready);
     if (attributes_ready) {
-        CHECK(pthread_attr_setstacksize(&attributes, 256 * 1024) == 0);
+        CHECK(pthread_attr_setstacksize(&attributes, stack_size) == 0);
         pthread_t thread;
         int create_result = pthread_create(&thread, &attributes, beize_thread_compile, &job);
         CHECK(create_result == 0);
@@ -1313,7 +1360,12 @@ static void run_constrained_compile(const char* name, char* source) {
         pthread_attr_destroy(&attributes);
         if (create_result == 0) {
             test_checks++;
-            if (job.compiled || job.error.message == NULL || strstr(job.error.message, "nesting too deep") == NULL) {
+            if (expect_compiled) {
+                if (!job.compiled) {
+                    test_failures++;
+                    fprintf(stderr, "FAIL [%s]: expected compile success, got '%s'\n", name, job.error.message != NULL ? job.error.message : "(null)");
+                }
+            } else if (job.compiled || job.error.message == NULL || (expected_message_part != NULL && strstr(job.error.message, expected_message_part) == NULL)) {
                 test_failures++;
                 fprintf(stderr, "FAIL [%s]: constrained stack compile did not fail cleanly\n", name);
             }
@@ -1322,18 +1374,73 @@ static void run_constrained_compile(const char* name, char* source) {
 }
 
 static void test_constrained_stack_recursion(void) {
+    char* deepest = make_group_source(BEIZE_MAX_EXPRESSION_DEPTH - 1);
+    CHECK(deepest != NULL);
+    if (deepest != NULL) {
+        run_stack_compile("127 nested groups on 32 KiB stack", deepest, 32 * 1024, true, NULL);
+        free(deepest);
+    }
+    char* too_deep = make_group_source(BEIZE_MAX_EXPRESSION_DEPTH);
+    CHECK(too_deep != NULL);
+    if (too_deep != NULL) {
+        run_stack_compile("128 nested groups on 32 KiB stack", too_deep, 32 * 1024, false, "nesting too deep");
+        free(too_deep);
+    }
     char* groups = make_group_source(10000);
     CHECK(groups != NULL);
     if (groups != NULL) {
-        run_constrained_compile("10000 nested groups on 256 KiB stack", groups);
+        run_stack_compile("10000 nested groups on 256 KiB stack", groups, 256 * 1024, false, "nesting too deep");
         free(groups);
     }
     char* unary = make_unary_source(10000);
     CHECK(unary != NULL);
     if (unary != NULL) {
-        run_constrained_compile("10000 nested unary operators on 256 KiB stack", unary);
+        run_stack_compile("10000 nested unary operators on 256 KiB stack", unary, 256 * 1024, false, "nesting too deep");
         free(unary);
     }
+}
+
+static void test_constant_string_aliasing_and_limits(void) {
+    beize_constant_array constants;
+    beize_constant_array_init(&constants);
+    for (int i = 0; i < 8; i++) {
+        int index = -1;
+        CHECK(beize_constant_array_add_number(&constants, (double)(i + 1), &index) == 0);
+        CHECK(index == i);
+    }
+    CHECK(constants.count == 8);
+    CHECK(constants.capacity == 8);
+    CHECK(constants.constants != NULL);
+    if (constants.constants != NULL) {
+        uint8_t saved[sizeof(double)];
+        const uint8_t* alias_bytes = (const uint8_t*)&constants.constants[7].as.number;
+        for (size_t i = 0; i < sizeof(double); i++) {
+            saved[i] = alias_bytes[i];
+        }
+        int index = -1;
+        CHECK(beize_constant_array_add_string(&constants, alias_bytes, sizeof(double), &index) == 0);
+        CHECK(index == 8);
+        CHECK(constants.count == 9);
+        CHECK(constants.capacity == 16);
+        CHECK(constant_string_equals(&constants, 8, saved, sizeof(saved)));
+        CHECK(constant_number_near(&constants, 7, 8.0));
+    }
+    beize_constant_array_free(&constants);
+
+    beize_constant_array_init(&constants);
+    int index = -1;
+    CHECK(beize_constant_array_add_number(&constants, 1.5, &index) == 0);
+    int old_count = constants.count;
+    int old_capacity = constants.capacity;
+    beize_constant* old_constants = constants.constants;
+    const uint8_t huge_text[] = {'x'};
+    index = -1;
+    CHECK(beize_constant_array_add_string(&constants, huge_text, SIZE_MAX, &index) == -1);
+    CHECK(constants.count == old_count);
+    CHECK(constants.capacity == old_capacity);
+    CHECK(constants.constants == old_constants);
+    CHECK(constant_number_near(&constants, 0, 1.5));
+    beize_constant_array_free(&constants);
 }
 
 static void test_overflow_guards(void) {
@@ -1477,6 +1584,7 @@ int main(void) {
     test_locale_independent_numbers();
     test_recursion_limit();
     test_constrained_stack_recursion();
+    test_constant_string_aliasing_and_limits();
     test_overflow_guards();
     test_compiler_alias_outputs();
     test_ownership_and_reuse();

@@ -127,15 +127,16 @@ int beize_constant_array_add_string(beize_constant_array* constant_array, const 
         }
         return 0;
     }
-    if (beize_constant_array_reserve_one(constant_array) != 0) {
-        return -1;
-    }
-    int position = constant_array->count;
     beize_string string;
     beize_string_init(&string);
     if (beize_string_copy(&string, bytes, length) != 0) {
         return -1;
     }
+    if (beize_constant_array_reserve_one(constant_array) != 0) {
+        beize_string_free(&string);
+        return -1;
+    }
+    int position = constant_array->count;
     constant_array->constants[position].type = BEIZE_CONSTANT_STRING;
     constant_array->constants[position].as.string = string;
     constant_array->count++;

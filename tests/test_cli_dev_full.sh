@@ -35,10 +35,9 @@ if [ "$status" -ne 1 ]; then
     exit 1
 fi
 
-diagnostic=$(cat "$tmpdir/stderr")
-expected="error: failed to write output"
-if [ "$diagnostic" != "$expected" ]; then
-    echo "FAIL: expected stderr '$expected', got '$diagnostic'" >&2
+printf 'error: failed to write output\n' > "$tmpdir/expected"
+if ! cmp -s "$tmpdir/stderr" "$tmpdir/expected"; then
+    echo "FAIL: /dev/full stderr did not match expected bytes" >&2
     exit 1
 fi
 

@@ -1,5 +1,7 @@
 #include "compiler/lexer.h"
 
+#include <stdlib.h>
+
 void beize_token_init(beize_token* token) {
     if (token == NULL) {
         return;
@@ -189,6 +191,10 @@ typedef struct {
     size_t length;
 } beize_bigint;
 
+typedef struct {
+    beize_bigint scratch[3];
+} beize_bigint_workspace;
+
 static void beize_bigint_zero(beize_bigint* value) {
     value->length = 0;
 }
@@ -315,23 +321,33 @@ static bool beize_bigint_shift_left(beize_bigint* value, size_t bits) {
     if (value->length > BEIZE_BIGINT_LIMBS - limb_shift - extra) {
         return false;
     }
-    size_t new_length = value->length + limb_shift + extra;
-    beize_bigint shifted;
-    beize_bigint_zero(&shifted);
-    for (size_t i = 0; i < new_length; i++) {
-        shifted.limbs[i] = 0;
-    }
-    for (size_t i = 0; i < value->length; i++) {
-        uint64_t part = ((uint64_t)value->limbs[i]) << bit_shift;
-        size_t position = i + limb_shift;
-        shifted.limbs[position] |= (uint32_t)part;
-        if (bit_shift != 0) {
-            shifted.limbs[position + 1] |= (uint32_t)(part >> 32);
+    size_t old_length = value->length;
+    size_t new_length = old_length + limb_shift + extra;
+    if (bit_shift == 0) {
+        for (size_t i = old_length; i > 0; i--) {
+            value->limbs[i - 1 + limb_shift] = value->limbs[i - 1];
+        }
+        for (size_t i = 0; i < limb_shift; i++) {
+            value->limbs[i] = 0;
+        }
+    } else {
+        for (size_t i = new_length; i > 0; i--) {
+            size_t index = i - 1;
+            uint32_t result = 0;
+            if (index >= limb_shift) {
+                size_t source_index = index - limb_shift;
+                if (source_index < old_length) {
+                    result |= (uint32_t)(((uint64_t)value->limbs[source_index]) << bit_shift);
+                }
+                if (source_index > 0 && source_index - 1 < old_length) {
+                    result |= (uint32_t)(((uint64_t)value->limbs[source_index - 1]) >> (32 - bit_shift));
+                }
+            }
+            value->limbs[index] = result;
         }
     }
-    shifted.length = new_length;
-    beize_bigint_normalize(&shifted);
-    beize_bigint_copy(value, &shifted);
+    value->length = new_length;
+    beize_bigint_normalize(value);
     return true;
 }
 
@@ -348,33 +364,30 @@ static size_t beize_bigint_bit_length(const beize_bigint* value) {
     return bits;
 }
 
-static int beize_bigint_compare_scaled(const beize_bigint* left, const beize_bigint* right, int64_t shift) {
-    beize_bigint scaled;
+static int beize_bigint_compare_scaled(const beize_bigint* left, const beize_bigint* right, int64_t shift, beize_bigint* scratch) {
     if (shift >= 0) {
-        beize_bigint_copy(&scaled, right);
-        if (!beize_bigint_shift_left(&scaled, (size_t)shift)) {
+        beize_bigint_copy(scratch, right);
+        if (!beize_bigint_shift_left(scratch, (size_t)shift)) {
             return -1;
         }
-        return beize_bigint_compare(left, &scaled);
+        return beize_bigint_compare(left, scratch);
     }
-    beize_bigint_copy(&scaled, left);
-    if (!beize_bigint_shift_left(&scaled, (size_t)(-shift))) {
+    beize_bigint_copy(scratch, left);
+    if (!beize_bigint_shift_left(scratch, (size_t)(-shift))) {
         return 1;
     }
-    return beize_bigint_compare(&scaled, right);
+    return beize_bigint_compare(scratch, right);
 }
 
-static void beize_bigint_divide_bits(const beize_bigint* dividend, const beize_bigint* divisor, int highest_bit, uint64_t* quotient, beize_bigint* remainder) {
-    beize_bigint_copy(remainder, dividend);
+static void beize_bigint_divide_bits(beize_bigint* remainder, const beize_bigint* divisor, int highest_bit, uint64_t* quotient, beize_bigint* scratch) {
     *quotient = 0;
     for (int bit = highest_bit; bit >= 0; bit--) {
-        beize_bigint shifted;
-        beize_bigint_copy(&shifted, divisor);
-        if (!beize_bigint_shift_left(&shifted, (size_t)bit)) {
+        beize_bigint_copy(scratch, divisor);
+        if (!beize_bigint_shift_left(scratch, (size_t)bit)) {
             continue;
         }
-        if (beize_bigint_compare(remainder, &shifted) >= 0) {
-            beize_bigint_sub_inplace(remainder, &shifted);
+        if (beize_bigint_compare(remainder, scratch) >= 0) {
+            beize_bigint_sub_inplace(remainder, scratch);
             *quotient |= ((uint64_t)1 << bit);
         }
     }
@@ -389,7 +402,10 @@ static double beize_double_from_bits(uint64_t bits) {
     return converter.value;
 }
 
-static bool beize_bigint_to_double(const beize_bigint* numerator, const beize_bigint* denominator, double* result) {
+static bool beize_bigint_to_double(beize_bigint_workspace* workspace, double* result) {
+    beize_bigint* numerator = &workspace->scratch[0];
+    beize_bigint* denominator = &workspace->scratch[1];
+    beize_bigint* scratch = &workspace->scratch[2];
     if (numerator->length == 0) {
         *result = 0.0;
         return true;
@@ -397,7 +413,7 @@ static bool beize_bigint_to_double(const beize_bigint* numerator, const beize_bi
     size_t numerator_bits = beize_bigint_bit_length(numerator);
     size_t denominator_bits = beize_bigint_bit_length(denominator);
     int64_t exponent = (int64_t)numerator_bits - (int64_t)denominator_bits;
-    if (beize_bigint_compare_scaled(numerator, denominator, exponent) < 0) {
+    if (beize_bigint_compare_scaled(numerator, denominator, exponent, scratch) < 0) {
         exponent--;
     }
     if (exponent > 1023) {
@@ -405,20 +421,15 @@ static bool beize_bigint_to_double(const beize_bigint* numerator, const beize_bi
         return true;
     }
     if (exponent < -1022) {
-        beize_bigint scaled_numerator;
-        beize_bigint_copy(&scaled_numerator, numerator);
-        if (!beize_bigint_shift_left(&scaled_numerator, 1074)) {
+        if (!beize_bigint_shift_left(numerator, 1074)) {
             return false;
         }
         uint64_t quotient = 0;
-        beize_bigint remainder;
-        beize_bigint_divide_bits(&scaled_numerator, denominator, 51, &quotient, &remainder);
-        beize_bigint doubled_remainder;
-        beize_bigint_copy(&doubled_remainder, &remainder);
-        if (!beize_bigint_shift_left(&doubled_remainder, 1)) {
+        beize_bigint_divide_bits(numerator, denominator, 51, &quotient, scratch);
+        if (!beize_bigint_shift_left(numerator, 1)) {
             return false;
         }
-        int comparison = beize_bigint_compare(&doubled_remainder, denominator);
+        int comparison = beize_bigint_compare(numerator, denominator);
         if (comparison > 0 || (comparison == 0 && (quotient & 1u) != 0)) {
             quotient++;
         }
@@ -429,28 +440,21 @@ static bool beize_bigint_to_double(const beize_bigint* numerator, const beize_bi
         return true;
     }
     int64_t shift = 52 - exponent;
-    beize_bigint scaled_numerator;
-    beize_bigint scaled_denominator;
-    beize_bigint_copy(&scaled_numerator, numerator);
-    beize_bigint_copy(&scaled_denominator, denominator);
     if (shift >= 0) {
-        if (!beize_bigint_shift_left(&scaled_numerator, (size_t)shift)) {
+        if (!beize_bigint_shift_left(numerator, (size_t)shift)) {
             return false;
         }
     } else {
-        if (!beize_bigint_shift_left(&scaled_denominator, (size_t)(-shift))) {
+        if (!beize_bigint_shift_left(denominator, (size_t)(-shift))) {
             return false;
         }
     }
     uint64_t quotient = 0;
-    beize_bigint remainder;
-    beize_bigint_divide_bits(&scaled_numerator, &scaled_denominator, 52, &quotient, &remainder);
-    beize_bigint doubled_remainder;
-    beize_bigint_copy(&doubled_remainder, &remainder);
-    if (!beize_bigint_shift_left(&doubled_remainder, 1)) {
+    beize_bigint_divide_bits(numerator, denominator, 52, &quotient, scratch);
+    if (!beize_bigint_shift_left(numerator, 1)) {
         return false;
     }
-    int comparison = beize_bigint_compare(&doubled_remainder, &scaled_denominator);
+    int comparison = beize_bigint_compare(numerator, denominator);
     if (comparison > 0 || (comparison == 0 && (quotient & 1u) != 0)) {
         quotient++;
     }
@@ -466,6 +470,106 @@ static bool beize_bigint_to_double(const beize_bigint* numerator, const beize_bi
     uint64_t fraction_bits = quotient & (((uint64_t)1 << 52) - 1);
     *result = beize_double_from_bits((exponent_bits << 52) | fraction_bits);
     return true;
+}
+
+static beize_token lexer_number_error(beize_lexer* lexer, beize_cursor start, beize_bigint_workspace* workspace, const char* message) {
+    free(workspace);
+    return lexer_make_illegal(lexer, start, message);
+}
+
+static beize_token lexer_scan_hex_number(beize_lexer* lexer, beize_cursor start, size_t digits_start, size_t digits_end) {
+    beize_bigint_workspace* workspace = (beize_bigint_workspace*)malloc(sizeof(beize_bigint_workspace));
+    if (workspace == NULL) {
+        return lexer_make_illegal(lexer, start, "out of memory");
+    }
+    beize_bigint* value = &workspace->scratch[0];
+    beize_bigint_zero(value);
+    for (size_t i = digits_start; i < digits_end; i++) {
+        if (!beize_bigint_mul_small_add(value, 16, (uint32_t)hex_value(lexer->source[i]))) {
+            return lexer_number_error(lexer, start, workspace, "number literal too long");
+        }
+    }
+    beize_bigint_set_u32(&workspace->scratch[1], 1);
+    double number = 0.0;
+    if (!beize_bigint_to_double(workspace, &number)) {
+        return lexer_number_error(lexer, start, workspace, "number literal too long");
+    }
+    free(workspace);
+    beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
+    token.number = number;
+    return token;
+}
+
+static beize_token lexer_scan_decimal_number(beize_lexer* lexer, beize_cursor start, size_t mantissa_end, size_t fraction_digits, int64_t exponent_value) {
+    beize_bigint_workspace* workspace = (beize_bigint_workspace*)malloc(sizeof(beize_bigint_workspace));
+    if (workspace == NULL) {
+        return lexer_make_illegal(lexer, start, "out of memory");
+    }
+    beize_bigint* significand = &workspace->scratch[0];
+    beize_bigint* denominator = &workspace->scratch[1];
+    beize_bigint_zero(significand);
+    bool started = false;
+    size_t significant_digits = 0;
+    for (size_t i = start.offset; i < mantissa_end; i++) {
+        uint8_t byte = lexer->source[i];
+        if (byte == '.') {
+            continue;
+        }
+        uint32_t digit = (uint32_t)(byte - '0');
+        if (!started) {
+            if (digit == 0) {
+                continue;
+            }
+            started = true;
+        }
+        significant_digits++;
+        if (!beize_bigint_mul_small_add(significand, 10, digit)) {
+            return lexer_number_error(lexer, start, workspace, "number literal too long");
+        }
+    }
+    if (!started) {
+        free(workspace);
+        beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
+        token.number = 0.0;
+        return token;
+    }
+
+    int64_t adjusted_exponent = exponent_value - (int64_t)fraction_digits;
+    int64_t magnitude = adjusted_exponent + (int64_t)significant_digits;
+    if (magnitude > 309) {
+        free(workspace);
+        beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
+        token.number = beize_double_from_bits(0x7FF0000000000000ULL);
+        return token;
+    }
+    if (magnitude <= -324) {
+        free(workspace);
+        beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
+        token.number = 0.0;
+        return token;
+    }
+    beize_bigint_set_u32(denominator, 1);
+    if (adjusted_exponent >= 0) {
+        for (int64_t i = 0; i < adjusted_exponent; i++) {
+            if (!beize_bigint_mul_small(significand, 10)) {
+                return lexer_number_error(lexer, start, workspace, "number literal too long");
+            }
+        }
+    } else {
+        for (int64_t i = 0; i < -adjusted_exponent; i++) {
+            if (!beize_bigint_mul_small(denominator, 10)) {
+                return lexer_number_error(lexer, start, workspace, "number literal too long");
+            }
+        }
+    }
+    double number = 0.0;
+    if (!beize_bigint_to_double(workspace, &number)) {
+        return lexer_number_error(lexer, start, workspace, "number literal too long");
+    }
+    free(workspace);
+    beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
+    token.number = number;
+    return token;
 }
 
 static beize_token lexer_scan_number(beize_lexer* lexer, beize_cursor start) {
@@ -489,22 +593,7 @@ static beize_token lexer_scan_number(beize_lexer* lexer, beize_cursor start) {
         if (lexer->offset - start.offset > BEIZE_MAX_NUMBER_LITERAL_LENGTH) {
             return lexer_make_illegal(lexer, start, "number literal too long");
         }
-        beize_bigint value;
-        beize_bigint_zero(&value);
-        for (size_t i = digits_start; i < digits_end; i++) {
-            if (!beize_bigint_mul_small_add(&value, 16, (uint32_t)hex_value(lexer->source[i]))) {
-                return lexer_make_illegal(lexer, start, "number literal too long");
-            }
-        }
-        beize_bigint one;
-        beize_bigint_set_u32(&one, 1);
-        double number = 0.0;
-        if (!beize_bigint_to_double(&value, &one, &number)) {
-            return lexer_make_illegal(lexer, start, "number literal too long");
-        }
-        beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
-        token.number = number;
-        return token;
+        return lexer_scan_hex_number(lexer, start, digits_start, digits_end);
     }
 
     while (is_digit(lexer_peek(lexer, 0))) {
@@ -558,70 +647,7 @@ static beize_token lexer_scan_number(beize_lexer* lexer, beize_cursor start) {
     if (lexer->offset - start.offset > BEIZE_MAX_NUMBER_LITERAL_LENGTH) {
         return lexer_make_illegal(lexer, start, "number literal too long");
     }
-
-    beize_bigint significand;
-    beize_bigint_zero(&significand);
-    bool started = false;
-    size_t significant_digits = 0;
-    for (size_t i = start.offset; i < mantissa_end; i++) {
-        uint8_t byte = lexer->source[i];
-        if (byte == '.') {
-            continue;
-        }
-        uint32_t digit = (uint32_t)(byte - '0');
-        if (!started) {
-            if (digit == 0) {
-                continue;
-            }
-            started = true;
-        }
-        significant_digits++;
-        if (!beize_bigint_mul_small_add(&significand, 10, digit)) {
-            return lexer_make_illegal(lexer, start, "number literal too long");
-        }
-    }
-    if (!started) {
-        beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
-        token.number = 0.0;
-        return token;
-    }
-
-    int64_t adjusted_exponent = exponent_value - (int64_t)fraction_digits;
-    int64_t magnitude = adjusted_exponent + (int64_t)significant_digits;
-    if (magnitude > 309) {
-        beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
-        token.number = beize_double_from_bits(0x7FF0000000000000ULL);
-        return token;
-    }
-    if (magnitude <= -324) {
-        beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
-        token.number = 0.0;
-        return token;
-    }
-    beize_bigint numerator;
-    beize_bigint denominator;
-    beize_bigint_copy(&numerator, &significand);
-    beize_bigint_set_u32(&denominator, 1);
-    if (adjusted_exponent >= 0) {
-        for (int64_t i = 0; i < adjusted_exponent; i++) {
-            if (!beize_bigint_mul_small(&numerator, 10)) {
-                return lexer_make_illegal(lexer, start, "number literal too long");
-            }
-        }
-    } else {
-        for (int64_t i = 0; i < -adjusted_exponent; i++) {
-            if (!beize_bigint_mul_small(&denominator, 10)) {
-                return lexer_make_illegal(lexer, start, "number literal too long");
-            }
-        }
-    }
-    double number = 0.0;
-    if (!beize_bigint_to_double(&numerator, &denominator, &number)) {
-        return lexer_make_illegal(lexer, start, "number literal too long");
-    }
-    beize_token token = lexer_make_token(lexer, BEIZE_TOKEN_NUMBER, start);
-    token.number = number;
-    return token;
+    return lexer_scan_decimal_number(lexer, start, mantissa_end, fraction_digits, exponent_value);
 }
 
 static beize_token lexer_string_error(beize_lexer* lexer, beize_cursor start, beize_string_builder* builder, const char* message) {

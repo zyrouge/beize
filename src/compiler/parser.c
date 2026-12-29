@@ -254,32 +254,30 @@ static bool parser_parse_infix(beize_parser* parser, beize_precedence precedence
     }
 }
 
-static bool parser_parse_expression_inner(beize_parser* parser, beize_precedence min_precedence) {
-    if (!parser_parse_prefix(parser)) {
-        return false;
-    }
-    for (;;) {
-        if (parser->had_error) {
-            return false;
-        }
-        beize_precedence next_precedence = parser_infix_precedence(parser);
-        if (next_precedence == BEIZE_PREC_NONE || next_precedence < min_precedence) {
-            break;
-        }
-        if (!parser_parse_infix(parser, next_precedence)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static bool parser_parse_expression(beize_parser* parser, beize_precedence min_precedence) {
     if (parser->expression_depth >= BEIZE_MAX_EXPRESSION_DEPTH) {
         parser_error_current(parser, "expression nesting too deep");
         return false;
     }
     parser->expression_depth++;
-    bool result = parser_parse_expression_inner(parser, min_precedence);
+    bool result = false;
+    if (!parser_parse_prefix(parser)) {
+        goto finish;
+    }
+    for (;;) {
+        if (parser->had_error) {
+            goto finish;
+        }
+        beize_precedence next_precedence = parser_infix_precedence(parser);
+        if (next_precedence == BEIZE_PREC_NONE || next_precedence < min_precedence) {
+            break;
+        }
+        if (!parser_parse_infix(parser, next_precedence)) {
+            goto finish;
+        }
+    }
+    result = true;
+finish:
     parser->expression_depth--;
     return result;
 }

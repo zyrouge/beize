@@ -61,6 +61,26 @@ if(BUILD_TESTING)
     add_test(NAME cli_dev_full
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_dev_full.sh $<TARGET_FILE:beize_cli>
     )
+
+    add_test(NAME cli_closed_pipe
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_closed_pipe.sh $<TARGET_FILE:beize_cli>
+    )
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        add_executable(beize_test_allocator_probe tests/test_allocator_probe.c)
+        target_link_libraries(beize_test_allocator_probe PRIVATE beize)
+        target_compile_options(beize_test_allocator_probe PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+        )
+        target_link_options(beize_test_allocator_probe PRIVATE
+            -Wl,--wrap=malloc
+            -Wl,--wrap=realloc
+            -Wl,--wrap=free
+        )
+        add_test(NAME allocator_probe COMMAND beize_test_allocator_probe)
+    endif()
 endif()
 
 include(GNUInstallDirs)

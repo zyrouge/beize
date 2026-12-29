@@ -6,6 +6,9 @@ void* darrary_grow_impl(void* pointer, size_t element_size, size_t old_count, si
     if (element_size == 0) {
         return NULL;
     }
+    if (new_count == 0 || new_count < old_count) {
+        return NULL;
+    }
     if (old_count > SIZE_MAX / element_size) {
         return NULL;
     }

@@ -3,7 +3,7 @@
 
 #include "common/types.h"
 
-#define DARRAY_GROW_CAPACITY(capacity) ((capacity) < 8 ? 8 : (capacity) * 2)
+#define DARRAY_GROW_CAPACITY(capacity) ((capacity) < 8 ? 8 : ((size_t)(capacity) > SIZE_MAX / 2 ? 0 : (capacity) * 2))
 
 #define DARRAY_GROW(type, pointer, oldCount, newCount) \
     ((type*)darrary_grow_impl((pointer), sizeof(type), (size_t)(oldCount), (size_t)(newCount)))
