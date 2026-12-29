@@ -147,8 +147,21 @@ int beize_string_builder_append_bytes(beize_string_builder* builder, const uint8
     if (bytes == NULL) {
         return -1;
     }
+    bool aliases_builder = false;
+    size_t source_offset = 0;
+    if (builder->bytes != NULL) {
+        uintptr_t builder_start = (uintptr_t)builder->bytes;
+        uintptr_t source_start = (uintptr_t)bytes;
+        if (source_start >= builder_start && (source_start - builder_start) < (uintptr_t)builder->capacity) {
+            aliases_builder = true;
+            source_offset = (size_t)(source_start - builder_start);
+        }
+    }
     if (beize_string_builder_reserve(builder, length) != 0) {
         return -1;
+    }
+    if (aliases_builder) {
+        bytes = builder->bytes + source_offset;
     }
     for (size_t i = 0; i < length; i++) {
         builder->bytes[builder->length + i] = bytes[i];

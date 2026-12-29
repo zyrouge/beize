@@ -15,10 +15,13 @@ typedef struct {
 
 /*
  * chunk and constants must be initialized with beize_chunk_init /
- * beize_constant_array_init (or previously freed). Any existing contents are
- * released before compilation. On success the caller owns the outputs; on
- * failure the outputs are freed and left initialized and empty. Callers must
- * free outputs when done, and freeing after a failure is safe.
+ * beize_constant_array_init (or previously freed). Existing output storage is
+ * kept alive until parsing completes, so source may alias bytes owned by the
+ * previous chunk or constants (for example a prior string constant). Old
+ * outputs are released afterward. On success the caller owns the new outputs;
+ * on failure, or on invalid arguments, valid outputs are freed and left
+ * initialized and empty. Callers must free outputs when done, and freeing
+ * after a failure is safe.
  */
 bool beize_compile(const uint8_t* source, size_t length, beize_chunk* chunk, beize_constant_array* constants, beize_compile_error* error);
 

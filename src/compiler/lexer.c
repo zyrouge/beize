@@ -182,7 +182,6 @@ static void lexer_consume_number_tail(beize_lexer* lexer) {
     }
 }
 
-#define BEIZE_MAX_NUMBER_LITERAL_LENGTH 512
 #define BEIZE_BIGINT_LIMBS 160
 
 typedef struct {

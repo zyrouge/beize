@@ -335,22 +335,27 @@ bool beize_compile(const uint8_t* source, size_t length, beize_chunk* chunk, bei
         error->column = 1;
         error->message = NULL;
     }
-    if (chunk != NULL) {
-        beize_chunk_free(chunk);
-    }
-    if (constants != NULL) {
-        beize_constant_array_free(constants);
-    }
     if (chunk == NULL || constants == NULL || (source == NULL && length > 0)) {
+        if (chunk != NULL) {
+            beize_chunk_free(chunk);
+        }
+        if (constants != NULL) {
+            beize_constant_array_free(constants);
+        }
         if (error != NULL) {
             error->message = "invalid compiler arguments";
         }
         return false;
     }
 
+    beize_chunk new_chunk;
+    beize_chunk_init(&new_chunk);
+    beize_constant_array new_constants;
+    beize_constant_array_init(&new_constants);
+
     beize_parser parser;
-    parser.chunk = chunk;
-    parser.constants = constants;
+    parser.chunk = &new_chunk;
+    parser.constants = &new_constants;
     parser.error = error;
     parser.had_error = false;
     parser.expression_depth = 0;
@@ -372,10 +377,18 @@ bool beize_compile(const uint8_t* source, size_t length, beize_chunk* chunk, bei
         }
     }
     beize_token_free(&parser.current);
-    if (!succeeded) {
+
+    if (succeeded) {
         beize_chunk_free(chunk);
         beize_constant_array_free(constants);
-        return false;
+        *chunk = new_chunk;
+        *constants = new_constants;
+        return true;
     }
-    return true;
+
+    beize_chunk_free(&new_chunk);
+    beize_constant_array_free(&new_constants);
+    beize_chunk_free(chunk);
+    beize_constant_array_free(constants);
+    return false;
 }

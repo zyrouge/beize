@@ -8,6 +8,7 @@
 #include "common/beize_string.h"
 #include "common/chunk.h"
 #include "common/constant.h"
+#include "common/darray.h"
 #include "common/op_code.h"
 #include "compiler/disassembler.h"
 #include "compiler/lexer.h"
@@ -292,6 +293,59 @@ static void test_string_helpers(void) {
     CHECK(beize_string_builder_finish(&builder, &populated) == 0);
     CHECK(populated.bytes == NULL && populated.length == 0);
     beize_string_free(&populated);
+}
+
+static void test_string_builder_self_append(void) {
+    const uint8_t alphabet[] = "abcdefgh";
+    beize_string_builder builder;
+    beize_string_builder_init(&builder);
+    CHECK(beize_string_builder_append_bytes(&builder, alphabet, 8) == 0);
+    CHECK(beize_string_builder_append_bytes(&builder, builder.bytes, builder.length) == 0);
+    const uint8_t expected_full[] = "abcdefghabcdefgh";
+    CHECK(builder.length == sizeof(expected_full) - 1);
+    CHECK(builder.length == sizeof(expected_full) - 1 && memcmp(builder.bytes, expected_full, sizeof(expected_full) - 1) == 0);
+    beize_string_builder_free(&builder);
+
+    beize_string_builder_init(&builder);
+    CHECK(beize_string_builder_append_bytes(&builder, alphabet, 8) == 0);
+    CHECK(beize_string_builder_append_bytes(&builder, builder.bytes + 2, 4) == 0);
+    const uint8_t expected_slice[] = "abcdefghcdef";
+    CHECK(builder.length == sizeof(expected_slice) - 1);
+    CHECK(builder.length == sizeof(expected_slice) - 1 && memcmp(builder.bytes, expected_slice, sizeof(expected_slice) - 1) == 0);
+    beize_string_builder_free(&builder);
+}
+
+static void test_darray_growth_overflow(void) {
+    const size_t too_many = SIZE_MAX / sizeof(uint64_t) + 2;
+    uint64_t* overflow_new = DARRAY_GROW(uint64_t, NULL, 0, too_many);
+    CHECK(overflow_new == NULL);
+    uint64_t* overflow_old = DARRAY_GROW(uint64_t, NULL, too_many, 2);
+    CHECK(overflow_old == NULL);
+    CHECK(darrary_grow_impl(NULL, 0, 0, 2) == NULL);
+
+    uint64_t* valid = DARRAY_GROW(uint64_t, NULL, 0, 4);
+    CHECK(valid != NULL);
+    if (valid != NULL) {
+        for (size_t i = 0; i < 4; i++) {
+            valid[i] = (uint64_t)(i + 10);
+        }
+        uint64_t* grown = DARRAY_GROW(uint64_t, valid, 4, 8);
+        CHECK(grown != NULL);
+        if (grown != NULL) {
+            for (size_t i = 0; i < 4; i++) {
+                CHECK(grown[i] == (uint64_t)(i + 10));
+            }
+            for (size_t i = 4; i < 8; i++) {
+                grown[i] = (uint64_t)i;
+            }
+            uint64_t* overflow_retained = DARRAY_GROW(uint64_t, grown, too_many, 16);
+            CHECK(overflow_retained == NULL);
+            CHECK(grown[0] == 10 && grown[7] == 7);
+            DARRAY_FREE(uint64_t, grown, 8);
+        } else {
+            DARRAY_FREE(uint64_t, valid, 4);
+        }
+    }
 }
 
 static void test_lexer_basics_and_spans(void) {
@@ -1008,6 +1062,64 @@ static void test_error_recovery_and_cleanup(void) {
     beize_constant_array_free(&constants);
 }
 
+static void test_numeric_literal_length_limit(void) {
+    CHECK(BEIZE_MAX_NUMBER_LITERAL_LENGTH == 512);
+    char* buffer = (char*)malloc(1024);
+    CHECK(buffer != NULL);
+    if (buffer == NULL) {
+        return;
+    }
+
+    for (size_t i = 0; i < 511; i++) {
+        buffer[i] = '0';
+    }
+    buffer[511] = '1';
+    buffer[512] = ';';
+    buffer[513] = '\0';
+    expect_number_bits("512-char decimal leading zeros accepted", buffer, double_bits(1.0));
+
+    for (size_t i = 0; i < 511; i++) {
+        buffer[i] = '0';
+    }
+    buffer[511] = '1';
+    buffer[512] = '2';
+    buffer[513] = ';';
+    buffer[514] = '\0';
+    expect_failure("513-char decimal rejected", buffer, "number literal too long");
+
+    buffer[0] = '0';
+    buffer[1] = '.';
+    for (size_t i = 2; i < 511; i++) {
+        buffer[i] = '0';
+    }
+    buffer[511] = '1';
+    buffer[512] = ';';
+    buffer[513] = '\0';
+    expect_number_bits("512-char decimal with dot accepted", buffer, 0);
+
+    buffer[0] = '0';
+    buffer[1] = 'x';
+    for (size_t i = 2; i < 511; i++) {
+        buffer[i] = '0';
+    }
+    buffer[511] = '1';
+    buffer[512] = ';';
+    buffer[513] = '\0';
+    expect_number_bits("512-char hex accepted", buffer, double_bits(1.0));
+
+    buffer[0] = '0';
+    buffer[1] = 'x';
+    for (size_t i = 2; i < 512; i++) {
+        buffer[i] = '0';
+    }
+    buffer[512] = '1';
+    buffer[513] = ';';
+    buffer[514] = '\0';
+    expect_failure("513-char hex rejected", buffer, "number literal too long");
+
+    free(buffer);
+}
+
 static void test_number_rounding(void) {
     const uint64_t expected_boundary = 0x4374000000000000ULL;
     CHECK(double_bits(90071992547409912.0) == expected_boundary);
@@ -1253,6 +1365,51 @@ static void test_overflow_guards(void) {
     beize_constant_array_free(&constants);
 }
 
+static void test_compiler_alias_outputs(void) {
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_compile_error error;
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
+
+    const char* first = "\"1;\";";
+    bool compiled = beize_compile((const uint8_t*)first, strlen(first), &chunk, &constants, &error);
+    CHECK(compiled);
+    CHECK(constants.count == 1);
+    CHECK(constants.constants[0].type == BEIZE_CONSTANT_STRING);
+    const beize_string* alias_string = &constants.constants[0].as.string;
+    compiled = beize_compile(alias_string->bytes, alias_string->length, &chunk, &constants, &error);
+    CHECK(compiled);
+    CHECK(chunk.count == 4);
+    if (chunk.count == 4) {
+        CHECK(chunk.codes[0] == (uint8_t)BEIZE_OP_CONSTANT);
+        CHECK(chunk.codes[1] == 0);
+        CHECK(chunk.codes[2] == (uint8_t)BEIZE_OP_POP);
+        CHECK(chunk.codes[3] == (uint8_t)BEIZE_OP_RETURN);
+    }
+    CHECK(constants.count == 1);
+    if (constants.count == 1) {
+        CHECK(constants.constants[0].type == BEIZE_CONSTANT_NUMBER);
+        CHECK(constants.constants[0].type == BEIZE_CONSTANT_NUMBER && constants.constants[0].as.number == 1.0);
+    }
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
+    const char* bad_first = "\"1 +;\";";
+    compiled = beize_compile((const uint8_t*)bad_first, strlen(bad_first), &chunk, &constants, &error);
+    CHECK(compiled);
+    CHECK(constants.count == 1);
+    const beize_string* bad_alias = &constants.constants[0].as.string;
+    compiled = beize_compile(bad_alias->bytes, bad_alias->length, &chunk, &constants, &error);
+    CHECK(!compiled);
+    CHECK(error.message != NULL && strstr(error.message, "expected expression") != NULL);
+    check_outputs_empty("alias failure", &chunk, &constants);
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+}
+
 static void test_ownership_and_reuse(void) {
     beize_chunk chunk;
     beize_constant_array constants;
@@ -1300,6 +1457,8 @@ static void test_ownership_and_reuse(void) {
 
 int main(void) {
     test_string_helpers();
+    test_string_builder_self_append();
+    test_darray_growth_overflow();
     test_lexer_basics_and_spans();
     test_raw_nul_and_escapes();
     test_raw_and_escape_failures();
@@ -1313,11 +1472,13 @@ int main(void) {
     test_op_codes();
     test_disassembler();
     test_error_recovery_and_cleanup();
+    test_numeric_literal_length_limit();
     test_number_rounding();
     test_locale_independent_numbers();
     test_recursion_limit();
     test_constrained_stack_recursion();
     test_overflow_guards();
+    test_compiler_alias_outputs();
     test_ownership_and_reuse();
 
     printf("test_compiler: %d checks, %d failures\n", test_checks, test_failures);

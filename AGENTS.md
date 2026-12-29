@@ -31,6 +31,11 @@ Root `package.json` provides Node scripts wrapping CMake. `cmake` must be availa
 - `npm run clean` — remove `build/`.
 - `npm run start` — run `./build/beize_cli`, forwarding extra arguments after `--`. Requires a POSIX shell and a single-configuration CMake generator with the executable at `build/beize_cli`; multi-configuration generators (executables under `build/<Config>/`) and native Windows shells/`.exe` builds are unsupported, so run the built executable directly in those cases.
 
+## Compatibility Limits and CLI Failure Behavior
+
+- Numeric literal tokens are limited to `BEIZE_MAX_NUMBER_LITERAL_LENGTH` (512) raw characters, including any `0x` prefix, decimal point, exponent and sign, and leading zeros. Longer literals fail with `number literal too long`.
+- CLI output failures: closed pipes retain the default SIGPIPE termination and print no diagnostic. Deferred stdout write failures such as `/dev/full` exit with status 1 and print exactly `error: failed to write output` to stderr.
+
 ## C11 and Warnings
 
 - C11 is required (`CMAKE_C_STANDARD 11`, `CMAKE_C_STANDARD_REQUIRED ON`).
