@@ -383,7 +383,12 @@ static void test_darray_growth_overflow(void) {
     volatile unsigned int narrow_unsigned_capacity = UINT_MAX / 2 + 3u;
     volatile size_t wide_capacity = SIZE_MAX / 2 + 1;
     CHECK(DARRAY_GROW_CAPACITY(narrow_signed_capacity) == (size_t)(INT_MAX / 2 + 1) * (size_t)2);
-    CHECK(DARRAY_GROW_CAPACITY(narrow_unsigned_capacity) == (size_t)(UINT_MAX / 2 + 3u) * (size_t)2);
+#if UINT_MAX <= SIZE_MAX / 2
+    const size_t narrow_unsigned_expected = (size_t)(UINT_MAX / 2 + 3u) * (size_t)2;
+#else
+    const size_t narrow_unsigned_expected = (size_t)0;
+#endif
+    CHECK(DARRAY_GROW_CAPACITY(narrow_unsigned_capacity) == narrow_unsigned_expected);
     CHECK(DARRAY_GROW_CAPACITY(wide_capacity) == (size_t)0);
     uint64_t* live = DARRAY_GROW(uint64_t, NULL, 0, 4);
     CHECK(live != NULL);
