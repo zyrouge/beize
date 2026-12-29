@@ -67,8 +67,10 @@ if(BUILD_TESTING)
     )
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
-        add_executable(beize_test_allocator_probe tests/test_allocator_probe.c)
-        target_link_libraries(beize_test_allocator_probe PRIVATE beize)
+        add_executable(beize_test_allocator_probe tests/test_allocator_probe.c ${BEIZE_SOURCES})
+        target_include_directories(beize_test_allocator_probe PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+        )
         target_compile_options(beize_test_allocator_probe PRIVATE
             -Wall
             -Wextra
