@@ -5,13 +5,21 @@
 #include "common/constant.h"
 #include "common/types.h"
 
+#define BEIZE_MAX_EXPRESSION_DEPTH 128
+
 typedef struct {
     size_t line;
     size_t column;
     const char* message;
 } beize_compile_error;
 
-/* Outputs are initialized by beize_compile; on failure they are freed and left initialized and empty. */
+/*
+ * chunk and constants must be initialized with beize_chunk_init /
+ * beize_constant_array_init (or previously freed). Any existing contents are
+ * released before compilation. On success the caller owns the outputs; on
+ * failure the outputs are freed and left initialized and empty. Callers must
+ * free outputs when done, and freeing after a failure is safe.
+ */
 bool beize_compile(const uint8_t* source, size_t length, beize_chunk* chunk, beize_constant_array* constants, beize_compile_error* error);
 
 #endif

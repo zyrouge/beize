@@ -1,3 +1,6 @@
+#include <limits.h>
+#include <locale.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,6 +131,35 @@ static void expect_number_literal(const char* name, const char* source, double e
     beize_constant_array_free(&constants);
 }
 
+static uint64_t double_bits(double value) {
+    union {
+        double value;
+        uint64_t bits;
+    } converter;
+    converter.value = value;
+    return converter.bits;
+}
+
+static void expect_number_bits(const char* name, const char* source, uint64_t expected_bits) {
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_compile_error error;
+    bool compiled = compile_text(source, &chunk, &constants, &error);
+    test_checks++;
+    if (!compiled) {
+        test_failures++;
+        fprintf(stderr, "FAIL [%s]: compile failed at %zu:%zu: %s\n", name, error.line, error.column, error.message != NULL ? error.message : "(null)");
+    } else {
+        test_checks++;
+        if (constants.count != 1 || constants.constants[0].type != BEIZE_CONSTANT_NUMBER || double_bits(constants.constants[0].as.number) != expected_bits) {
+            test_failures++;
+            fprintf(stderr, "FAIL [%s]: unexpected number bits\n", name);
+        }
+    }
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+}
+
 static void expect_failure_bytes(const char* name, const uint8_t* source, size_t source_length, const char* message_part) {
     beize_chunk chunk;
     beize_constant_array constants;
@@ -242,6 +274,24 @@ static void test_string_helpers(void) {
     CHECK(beize_string_builder_finish(&builder, &empty_built) == 0);
     CHECK(empty_built.bytes == NULL && empty_built.length == 0);
     beize_string_free(&empty_built);
+
+    beize_string populated;
+    beize_string_init(&populated);
+    const uint8_t old_text[] = {'o', 'l', 'd'};
+    CHECK(beize_string_copy(&populated, old_text, sizeof(old_text)) == 0);
+    const uint8_t new_text[] = {'n', 'e', 'w'};
+    CHECK(beize_string_copy(&populated, new_text, sizeof(new_text)) == 0);
+    CHECK(beize_string_equals_bytes(&populated, new_text, sizeof(new_text)));
+    beize_string_builder_init(&builder);
+    const uint8_t replacement[] = {'r', 'e', 'p', 'l', 'a', 'c', 'e', 'd'};
+    CHECK(beize_string_builder_append_bytes(&builder, replacement, sizeof(replacement)) == 0);
+    CHECK(beize_string_builder_finish(&builder, &populated) == 0);
+    CHECK(beize_string_equals_bytes(&populated, replacement, sizeof(replacement)));
+    CHECK(builder.bytes == NULL && builder.length == 0 && builder.capacity == 0);
+    beize_string_builder_init(&builder);
+    CHECK(beize_string_builder_finish(&builder, &populated) == 0);
+    CHECK(populated.bytes == NULL && populated.length == 0);
+    beize_string_free(&populated);
 }
 
 static void test_lexer_basics_and_spans(void) {
@@ -941,6 +991,8 @@ static void test_error_recovery_and_cleanup(void) {
     beize_chunk_free(&chunk);
     beize_constant_array_free(&constants);
 
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
     CHECK(!beize_compile(NULL, 1, &chunk, &constants, &error));
     CHECK(error.message != NULL && strstr(error.message, "invalid compiler arguments") != NULL);
     CHECK(error.line == 1 && error.column == 1);
@@ -948,8 +1000,300 @@ static void test_error_recovery_and_cleanup(void) {
     beize_chunk_free(&chunk);
     beize_constant_array_free(&constants);
 
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
     CHECK(beize_compile(NULL, 0, &chunk, &constants, &error));
     CHECK(chunk.count == 1 && chunk.codes[0] == (uint8_t)BEIZE_OP_RETURN);
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+}
+
+static void test_number_rounding(void) {
+    const uint64_t expected_boundary = 0x4374000000000000ULL;
+    CHECK(double_bits(90071992547409912.0) == expected_boundary);
+    expect_number_bits("90071992547409912 integer rounding", "90071992547409912;", expected_boundary);
+    expect_number_bits("90071992547409912 decimal rounding", "90071992547409912.0;", expected_boundary);
+    expect_number_bits("2^53 exact", "9007199254740992;", 0x4340000000000000ULL);
+    expect_number_bits("2^53 + 1 ties to even", "9007199254740993;", 0x4340000000000000ULL);
+    expect_number_bits("2^53 + 1 decimal ties to even", "9007199254740993.0;", 0x4340000000000000ULL);
+    expect_number_bits("hex integer exact", "0xFF;", 0x406FE00000000000ULL);
+    expect_number_bits("hex 2^53 + 1 ties to even", "0x20000000000001;", 0x4340000000000000ULL);
+    expect_number_bits("zero", "0;", 0);
+    expect_number_bits("decimal zero with exponent", "0.000e100;", 0);
+    expect_number_bits("min subnormal 5e-324", "5e-324;", 1);
+    expect_number_bits("2.4e-324 underflows to zero", "2.4e-324;", 0);
+    expect_number_bits("2.5e-324 rounds to min subnormal", "2.5e-324;", 1);
+    expect_number_bits("1e-323 rounds to two min subnormals", "1e-323;", 2);
+    expect_number_bits("min normal", "2.2250738585072014e-308;", 0x0010000000000000ULL);
+    expect_number_bits("max finite", "1.7976931348623157e308;", 0x7FEFFFFFFFFFFFFFULL);
+    expect_number_bits("overflow 1e309", "1e309;", 0x7FF0000000000000ULL);
+    expect_number_bits("overflow above round-to-even boundary", "1.7976931348623159e308;", 0x7FF0000000000000ULL);
+    expect_number_bits("underflow 1e-325", "1e-325;", 0);
+
+    const size_t long_length = 10000;
+    char* long_source = (char*)malloc(long_length + 2);
+    CHECK(long_source != NULL);
+    if (long_source != NULL) {
+        for (size_t i = 0; i < long_length; i++) {
+            long_source[i] = '9';
+        }
+        long_source[long_length] = ';';
+        long_source[long_length + 1] = '\0';
+        expect_failure("very long number literal", long_source, "too long");
+        free(long_source);
+    }
+}
+
+static void test_locale_independent_numbers(void) {
+    const char* locale_result = setlocale(LC_NUMERIC, "en_DK.utf8");
+    if (locale_result == NULL) {
+        locale_result = setlocale(LC_NUMERIC, "en_DK");
+    }
+    if (locale_result == NULL) {
+        printf("note: en_DK locale unavailable; skipping locale independence test\n");
+        return;
+    }
+    CHECK(locale_result != NULL);
+    expect_number_bits("locale-independent 1.5", "1.5;", double_bits(1.5));
+    expect_number_bits("locale-independent 0.1", "0.1;", double_bits(0.1));
+    expect_number_bits("locale-independent exponent", "2.5e2;", double_bits(250.0));
+    expect_failure("locale comma rejected", "1,5;", "unexpected character");
+    setlocale(LC_NUMERIC, "C");
+}
+
+static char* make_group_source(size_t depth) {
+    if (depth > (SIZE_MAX - 4) / 2) {
+        return NULL;
+    }
+    size_t length = depth * 2 + 3;
+    char* source = (char*)malloc(length);
+    if (source == NULL) {
+        return NULL;
+    }
+    size_t position = 0;
+    for (size_t i = 0; i < depth; i++) {
+        source[position++] = '(';
+    }
+    source[position++] = '1';
+    for (size_t i = 0; i < depth; i++) {
+        source[position++] = ')';
+    }
+    source[position++] = ';';
+    source[position] = '\0';
+    return source;
+}
+
+static char* make_unary_source(size_t depth) {
+    if (depth > SIZE_MAX - 4) {
+        return NULL;
+    }
+    size_t length = depth + 3;
+    char* source = (char*)malloc(length);
+    if (source == NULL) {
+        return NULL;
+    }
+    size_t position = 0;
+    for (size_t i = 0; i < depth; i++) {
+        source[position++] = '-';
+    }
+    source[position++] = '1';
+    source[position++] = ';';
+    source[position] = '\0';
+    return source;
+}
+
+static void test_recursion_limit(void) {
+    size_t just_under = BEIZE_MAX_EXPRESSION_DEPTH - 1;
+    size_t over_limit = BEIZE_MAX_EXPRESSION_DEPTH;
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_compile_error error;
+
+    char* source = make_group_source(just_under);
+    CHECK(source != NULL);
+    if (source != NULL) {
+        bool compiled = compile_text(source, &chunk, &constants, &error);
+        CHECK(compiled);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        free(source);
+    }
+
+    source = make_group_source(over_limit);
+    CHECK(source != NULL);
+    if (source != NULL) {
+        bool compiled = compile_text(source, &chunk, &constants, &error);
+        CHECK(!compiled);
+        CHECK(error.message != NULL && strstr(error.message, "nesting too deep") != NULL);
+        check_outputs_empty("group recursion limit", &chunk, &constants);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        free(source);
+    }
+
+    source = make_unary_source(just_under);
+    CHECK(source != NULL);
+    if (source != NULL) {
+        bool compiled = compile_text(source, &chunk, &constants, &error);
+        CHECK(compiled);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        free(source);
+    }
+
+    source = make_unary_source(over_limit);
+    CHECK(source != NULL);
+    if (source != NULL) {
+        bool compiled = compile_text(source, &chunk, &constants, &error);
+        CHECK(!compiled);
+        CHECK(error.message != NULL && strstr(error.message, "nesting too deep") != NULL);
+        check_outputs_empty("unary recursion limit", &chunk, &constants);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        free(source);
+    }
+}
+
+typedef struct {
+    const char* source;
+    size_t length;
+    bool compiled;
+    beize_compile_error error;
+} beize_thread_compile_job;
+
+static void* beize_thread_compile(void* argument) {
+    beize_thread_compile_job* job = (beize_thread_compile_job*)argument;
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
+    beize_compile_error error;
+    error.line = 0;
+    error.column = 0;
+    error.message = NULL;
+    job->compiled = beize_compile((const uint8_t*)job->source, job->length, &chunk, &constants, &error);
+    job->error = error;
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+    return NULL;
+}
+
+static void run_constrained_compile(const char* name, char* source) {
+    beize_thread_compile_job job;
+    job.source = source;
+    job.length = strlen(source);
+    job.compiled = true;
+    job.error.line = 0;
+    job.error.column = 0;
+    job.error.message = NULL;
+
+    pthread_attr_t attributes;
+    bool attributes_ready = pthread_attr_init(&attributes) == 0;
+    CHECK(attributes_ready);
+    if (attributes_ready) {
+        CHECK(pthread_attr_setstacksize(&attributes, 256 * 1024) == 0);
+        pthread_t thread;
+        int create_result = pthread_create(&thread, &attributes, beize_thread_compile, &job);
+        CHECK(create_result == 0);
+        if (create_result == 0) {
+            CHECK(pthread_join(thread, NULL) == 0);
+        }
+        pthread_attr_destroy(&attributes);
+        if (create_result == 0) {
+            test_checks++;
+            if (job.compiled || job.error.message == NULL || strstr(job.error.message, "nesting too deep") == NULL) {
+                test_failures++;
+                fprintf(stderr, "FAIL [%s]: constrained stack compile did not fail cleanly\n", name);
+            }
+        }
+    }
+}
+
+static void test_constrained_stack_recursion(void) {
+    char* groups = make_group_source(10000);
+    CHECK(groups != NULL);
+    if (groups != NULL) {
+        run_constrained_compile("10000 nested groups on 256 KiB stack", groups);
+        free(groups);
+    }
+    char* unary = make_unary_source(10000);
+    CHECK(unary != NULL);
+    if (unary != NULL) {
+        run_constrained_compile("10000 nested unary operators on 256 KiB stack", unary);
+        free(unary);
+    }
+}
+
+static void test_overflow_guards(void) {
+    beize_chunk chunk;
+    beize_chunk_init(&chunk);
+    chunk.count = INT_MAX;
+    chunk.capacity = INT_MAX;
+    CHECK(beize_chunk_append(&chunk, (uint8_t)BEIZE_OP_RETURN, 1) == -1);
+    beize_chunk_init(&chunk);
+    chunk.count = 2;
+    chunk.capacity = 1;
+    CHECK(beize_chunk_append(&chunk, (uint8_t)BEIZE_OP_RETURN, 1) == -1);
+    beize_chunk_init(&chunk);
+    beize_chunk_free(&chunk);
+
+    beize_constant_array constants;
+    beize_constant_array_init(&constants);
+    constants.count = INT_MAX;
+    constants.capacity = INT_MAX;
+    int index = -1;
+    CHECK(beize_constant_array_add_number(&constants, 1.0, &index) == -1);
+    const uint8_t text[] = {'x'};
+    CHECK(beize_constant_array_add_string(&constants, text, sizeof(text), &index) == -1);
+    beize_constant_array_init(&constants);
+    constants.count = 2;
+    constants.capacity = 1;
+    CHECK(beize_constant_array_add_number(&constants, 1.0, &index) == -1);
+    beize_constant_array_init(&constants);
+    beize_constant_array_free(&constants);
+}
+
+static void test_ownership_and_reuse(void) {
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_compile_error error;
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
+
+    const char* first = "\"first\"; 1;";
+    bool compiled = beize_compile((const uint8_t*)first, strlen(first), &chunk, &constants, &error);
+    CHECK(compiled);
+    CHECK(constants.count == 2);
+    const uint8_t expected_first[] = {'f', 'i', 'r', 's', 't'};
+    CHECK(constant_string_equals(&constants, 0, expected_first, sizeof(expected_first)));
+    CHECK(constant_number_near(&constants, 1, 1.0));
+
+    const char* second = "\"second\"; 2; 3;";
+    compiled = beize_compile((const uint8_t*)second, strlen(second), &chunk, &constants, &error);
+    CHECK(compiled);
+    CHECK(constants.count == 3);
+    const uint8_t expected_second[] = {'s', 'e', 'c', 'o', 'n', 'd'};
+    CHECK(constant_string_equals(&constants, 0, expected_second, sizeof(expected_second)));
+    CHECK(constant_number_near(&constants, 1, 2.0));
+    CHECK(constant_number_near(&constants, 2, 3.0));
+    CHECK(chunk.count == 10);
+
+    const char* bad = "1 +;";
+    compiled = beize_compile((const uint8_t*)bad, strlen(bad), &chunk, &constants, &error);
+    CHECK(!compiled);
+    check_outputs_empty("failed compile into populated outputs", &chunk, &constants);
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
+    const char* populated = "\"keep\"; 4;";
+    compiled = beize_compile((const uint8_t*)populated, strlen(populated), &chunk, &constants, &error);
+    CHECK(compiled);
+    compiled = beize_compile(NULL, 1, &chunk, &constants, &error);
+    CHECK(!compiled);
+    CHECK(error.message != NULL && strstr(error.message, "invalid compiler arguments") != NULL);
+    check_outputs_empty("invalid args into populated outputs", &chunk, &constants);
     beize_chunk_free(&chunk);
     beize_constant_array_free(&constants);
 }
@@ -969,6 +1313,12 @@ int main(void) {
     test_op_codes();
     test_disassembler();
     test_error_recovery_and_cleanup();
+    test_number_rounding();
+    test_locale_independent_numbers();
+    test_recursion_limit();
+    test_constrained_stack_recursion();
+    test_overflow_guards();
+    test_ownership_and_reuse();
 
     printf("test_compiler: %d checks, %d failures\n", test_checks, test_failures);
     return test_failures == 0 ? 0 : 1;

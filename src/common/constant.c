@@ -24,11 +24,20 @@ void beize_constant_array_free(beize_constant_array* constant_array) {
 }
 
 static int beize_constant_array_grow(beize_constant_array* constant_array) {
+    if (constant_array->capacity < 0 || constant_array->count < 0 || constant_array->count > constant_array->capacity) {
+        return -1;
+    }
     int old_capacity = constant_array->capacity;
     if (old_capacity > INT_MAX / 2) {
         return -1;
     }
     int new_capacity = DARRAY_GROW_CAPACITY(old_capacity);
+    if (new_capacity <= old_capacity) {
+        return -1;
+    }
+    if ((size_t)new_capacity > SIZE_MAX / sizeof(beize_constant)) {
+        return -1;
+    }
     beize_constant* new_constants = (beize_constant*)malloc(sizeof(beize_constant) * (size_t)new_capacity);
     if (new_constants == NULL) {
         return -1;
@@ -45,6 +54,12 @@ static int beize_constant_array_grow(beize_constant_array* constant_array) {
 }
 
 static int beize_constant_array_reserve_one(beize_constant_array* constant_array) {
+    if (constant_array == NULL || constant_array->count < 0 || constant_array->capacity < 0 || constant_array->count > constant_array->capacity) {
+        return -1;
+    }
+    if (constant_array->count == INT_MAX) {
+        return -1;
+    }
     if (constant_array->count >= constant_array->capacity) {
         return beize_constant_array_grow(constant_array);
     }
@@ -56,6 +71,9 @@ int beize_constant_array_find_string(const beize_constant_array* constant_array,
         return -1;
     }
     if (length > 0 && bytes == NULL) {
+        return -1;
+    }
+    if (constant_array->count < 0 || (constant_array->count > 0 && constant_array->constants == NULL)) {
         return -1;
     }
     for (int i = 0; i < constant_array->count; i++) {

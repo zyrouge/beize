@@ -20,6 +20,7 @@ typedef struct {
     beize_constant_array* constants;
     beize_compile_error* error;
     bool had_error;
+    size_t expression_depth;
 } beize_parser;
 
 static void parser_error(beize_parser* parser, const char* message) {
@@ -253,7 +254,7 @@ static bool parser_parse_infix(beize_parser* parser, beize_precedence precedence
     }
 }
 
-static bool parser_parse_expression(beize_parser* parser, beize_precedence min_precedence) {
+static bool parser_parse_expression_inner(beize_parser* parser, beize_precedence min_precedence) {
     if (!parser_parse_prefix(parser)) {
         return false;
     }
@@ -270,6 +271,17 @@ static bool parser_parse_expression(beize_parser* parser, beize_precedence min_p
         }
     }
     return true;
+}
+
+static bool parser_parse_expression(beize_parser* parser, beize_precedence min_precedence) {
+    if (parser->expression_depth >= BEIZE_MAX_EXPRESSION_DEPTH) {
+        parser_error_current(parser, "expression nesting too deep");
+        return false;
+    }
+    parser->expression_depth++;
+    bool result = parser_parse_expression_inner(parser, min_precedence);
+    parser->expression_depth--;
+    return result;
 }
 
 static bool parser_parse_statement(beize_parser* parser) {
@@ -324,10 +336,10 @@ bool beize_compile(const uint8_t* source, size_t length, beize_chunk* chunk, bei
         error->message = NULL;
     }
     if (chunk != NULL) {
-        beize_chunk_init(chunk);
+        beize_chunk_free(chunk);
     }
     if (constants != NULL) {
-        beize_constant_array_init(constants);
+        beize_constant_array_free(constants);
     }
     if (chunk == NULL || constants == NULL || (source == NULL && length > 0)) {
         if (error != NULL) {
@@ -341,6 +353,7 @@ bool beize_compile(const uint8_t* source, size_t length, beize_chunk* chunk, bei
     parser.constants = constants;
     parser.error = error;
     parser.had_error = false;
+    parser.expression_depth = 0;
     beize_lexer_init(&parser.lexer, source, length);
     beize_token_init(&parser.current);
     parser.current = beize_lexer_next_token(&parser.lexer);

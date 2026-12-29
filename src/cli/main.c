@@ -78,6 +78,10 @@ int main(int argc, char** argv) {
     int exit_code = 0;
     if (compiled) {
         beize_disassemble_chunk(stdout, &chunk, &constants);
+        if (fflush(stdout) != 0 || ferror(stdout)) {
+            fprintf(stderr, "error: failed to write output\n");
+            exit_code = 1;
+        }
     } else {
         size_t line = error.line == 0 ? 1 : error.line;
         size_t column = error.column == 0 ? 1 : error.column;

@@ -162,13 +162,11 @@ int beize_string_builder_finish(beize_string_builder* builder, beize_string* str
         return -1;
     }
     if (builder->length == 0) {
-        if (builder->bytes != NULL) {
-            free(builder->bytes);
-        }
-        beize_string_builder_init(builder);
-        beize_string_init(string);
+        beize_string_builder_free(builder);
+        beize_string_free(string);
         return 0;
     }
+    beize_string_free(string);
     string->bytes = builder->bytes;
     string->length = builder->length;
     beize_string_builder_init(builder);

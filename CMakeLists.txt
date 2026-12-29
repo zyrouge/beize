@@ -44,6 +44,25 @@ add_executable(beize_cli ${BEIZE_CLI_SOURCES})
 
 target_link_libraries(beize_cli PRIVATE beize)
 
+include(CTest)
+
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+
+    add_executable(beize_test_compiler tests/test_compiler.c)
+    target_link_libraries(beize_test_compiler PRIVATE beize Threads::Threads)
+    target_compile_options(beize_test_compiler PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+    add_test(NAME compiler_tests COMMAND beize_test_compiler)
+
+    add_test(NAME cli_dev_full
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_dev_full.sh $<TARGET_FILE:beize_cli>
+    )
+endif()
+
 include(GNUInstallDirs)
 
 install(TARGETS beize

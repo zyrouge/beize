@@ -19,11 +19,23 @@ void beize_chunk_free(beize_chunk* chunk) {
 }
 
 static int beize_chunk_grow(beize_chunk* chunk) {
+    if (chunk->capacity < 0 || chunk->count < 0 || chunk->count > chunk->capacity) {
+        return -1;
+    }
     int old_capacity = chunk->capacity;
     if (old_capacity > INT_MAX / 2) {
         return -1;
     }
     int new_capacity = DARRAY_GROW_CAPACITY(old_capacity);
+    if (new_capacity <= old_capacity) {
+        return -1;
+    }
+    if ((size_t)new_capacity > SIZE_MAX / sizeof(uint8_t)) {
+        return -1;
+    }
+    if ((size_t)new_capacity > SIZE_MAX / sizeof(int)) {
+        return -1;
+    }
     uint8_t* new_codes = (uint8_t*)malloc(sizeof(uint8_t) * (size_t)new_capacity);
     if (new_codes == NULL) {
         return -1;
@@ -50,6 +62,12 @@ static int beize_chunk_grow(beize_chunk* chunk) {
 }
 
 int beize_chunk_append(beize_chunk* chunk, uint8_t code, int line) {
+    if (chunk == NULL || chunk->count < 0 || chunk->capacity < 0 || chunk->count > chunk->capacity) {
+        return -1;
+    }
+    if (chunk->count == INT_MAX) {
+        return -1;
+    }
     if (chunk->capacity < chunk->count + 1) {
         if (beize_chunk_grow(chunk) != 0) {
             return -1;

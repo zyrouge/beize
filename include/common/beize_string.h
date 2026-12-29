@@ -14,6 +14,10 @@ typedef struct {
     size_t capacity;
 } beize_string_builder;
 
+/*
+ * beize_string destinations must be initialized with beize_string_init or
+ * previously freed; copy and builder finish release any existing contents.
+ */
 void beize_string_init(beize_string* string);
 
 void beize_string_free(beize_string* string);
