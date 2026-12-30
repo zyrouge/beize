@@ -1,5 +1,6 @@
 #include "compiler/disassembler.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 
 #include "common/op_code.h"
@@ -98,6 +99,16 @@ static int beize_disassemble_local_instruction(FILE* stream, const beize_chunk* 
     return 2;
 }
 
+static int beize_disassemble_instruction_width(uint8_t op_code) {
+    if (op_code == (uint8_t)BEIZE_OP_CONSTANT || op_code == (uint8_t)BEIZE_OP_GET_LOCAL || op_code == (uint8_t)BEIZE_OP_SET_LOCAL) {
+        return 2;
+    }
+    if (op_code == (uint8_t)BEIZE_OP_JUMP || op_code == (uint8_t)BEIZE_OP_JUMP_IF_FALSE || op_code == (uint8_t)BEIZE_OP_LOOP) {
+        return 3;
+    }
+    return 1;
+}
+
 static int beize_disassemble_jump_instruction(FILE* stream, const beize_chunk* chunk, int offset, beize_op_code op_code) {
     int line = chunk->lines[offset];
     beize_disassemble_write_prefix(stream, offset, line, beize_op_code_name(op_code));
@@ -105,10 +116,10 @@ static int beize_disassemble_jump_instruction(FILE* stream, const beize_chunk* c
         beize_disassemble_write_text(stream, "\t<truncated>\n");
         return 1;
     }
-    int distance = ((int)chunk->codes[offset + 1] << 8) | (int)chunk->codes[offset + 2];
-    int after_operand = offset + 3;
-    int target = op_code == BEIZE_OP_LOOP ? after_operand - distance : after_operand + distance;
-    fprintf(stream, "\t%d -> %d\n", distance, target);
+    int64_t distance = ((int64_t)chunk->codes[offset + 1] << 8) | (int64_t)chunk->codes[offset + 2];
+    int64_t after_operand = (int64_t)offset + 3;
+    int64_t target = op_code == BEIZE_OP_LOOP ? after_operand - distance : after_operand + distance;
+    fprintf(stream, "\t%" PRId64 " -> %" PRId64 "\n", distance, target);
     return 3;
 }
 
@@ -117,6 +128,12 @@ void beize_disassemble_chunk(FILE* stream, const beize_chunk* chunk, const beize
         return;
     }
     for (int offset = 0; offset < chunk->count;) {
+        uint8_t op_code = chunk->codes[offset];
+        int width = beize_disassemble_instruction_width(op_code);
+        if (chunk->count - offset < width) {
+            (void)beize_disassemble_instruction(stream, chunk, constants, offset);
+            break;
+        }
         int size = beize_disassemble_instruction(stream, chunk, constants, offset);
         if (size <= 0) {
             break;

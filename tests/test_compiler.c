@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 #include "common/beize_string.h"
 #include "common/chunk.h"
@@ -1317,6 +1320,71 @@ static void test_disassembler_new_opcodes(void) {
         fclose(truncated_file);
     }
     beize_chunk_free(&truncated);
+
+    beize_chunk_init(&truncated);
+    CHECK(beize_chunk_append(&truncated, (uint8_t)BEIZE_OP_JUMP, 6) == 0);
+    CHECK(beize_chunk_append(&truncated, (uint8_t)BEIZE_OP_RETURN, 7) == 0);
+    truncated_file = tmpfile();
+    CHECK(truncated_file != NULL);
+    if (truncated_file != NULL) {
+        beize_disassemble_chunk(truncated_file, &truncated, &constants);
+        rewind(truncated_file);
+        char output[256];
+        size_t read_count = fread(output, 1, sizeof(output) - 1, truncated_file);
+        output[read_count] = '\0';
+        CHECK(strstr(output, "<truncated>") != NULL);
+        CHECK(strstr(output, "OP_RETURN") == NULL);
+        fclose(truncated_file);
+    }
+    beize_chunk_free(&truncated);
+}
+
+static void test_disassembler_sparse_overflow(void) {
+#if defined(MAP_ANONYMOUS)
+    if ((size_t)INT_MAX > SIZE_MAX / sizeof(int)) {
+        return;
+    }
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#if defined(MAP_NORESERVE)
+    flags |= MAP_NORESERVE;
+#endif
+    size_t codes_size = (size_t)INT_MAX;
+    size_t lines_size = (size_t)INT_MAX * sizeof(int);
+    uint8_t* codes = (uint8_t*)mmap(NULL, codes_size, PROT_READ | PROT_WRITE, flags, -1, 0);
+    int* lines = (int*)mmap(NULL, lines_size, PROT_READ | PROT_WRITE, flags, -1, 0);
+    CHECK(codes != MAP_FAILED);
+    CHECK(lines != MAP_FAILED);
+    if (codes != MAP_FAILED && lines != MAP_FAILED) {
+        int offset = INT_MAX - 3;
+        codes[offset] = (uint8_t)BEIZE_OP_JUMP;
+        codes[offset + 1] = 0;
+        codes[offset + 2] = 1;
+        lines[offset] = 7;
+        beize_chunk chunk;
+        beize_chunk_init(&chunk);
+        chunk.count = INT_MAX;
+        chunk.capacity = INT_MAX;
+        chunk.codes = codes;
+        chunk.lines = lines;
+        FILE* file = tmpfile();
+        CHECK(file != NULL);
+        if (file != NULL) {
+            CHECK(beize_disassemble_instruction(file, &chunk, NULL, offset) == 3);
+            rewind(file);
+            char output[256];
+            size_t read_count = fread(output, 1, sizeof(output) - 1, file);
+            output[read_count] = '\0';
+            CHECK(strstr(output, "1 -> 2147483648") != NULL);
+            fclose(file);
+        }
+    }
+    if (codes != MAP_FAILED) {
+        munmap(codes, codes_size);
+    }
+    if (lines != MAP_FAILED) {
+        munmap(lines, lines_size);
+    }
+#endif
 }
 
 static void test_limits_and_overflow(void) {
@@ -1659,6 +1727,57 @@ static char* make_unary_source(size_t depth) {
     return source;
 }
 
+static char* make_nesting_source(size_t blocks, size_t groups) {
+    if (blocks > (SIZE_MAX - 8) / 2 || groups > (SIZE_MAX - 8) / 2) {
+        return NULL;
+    }
+    size_t length = (blocks + groups) * 2 + 8;
+    char* source = (char*)malloc(length);
+    if (source == NULL) {
+        return NULL;
+    }
+    size_t position = 0;
+    for (size_t i = 0; i < blocks; i++) {
+        source[position++] = '{';
+    }
+    for (size_t i = 0; i < groups; i++) {
+        source[position++] = '(';
+    }
+    const char statement[] = "null";
+    for (size_t i = 0; statement[i] != '\0'; i++) {
+        source[position++] = statement[i];
+    }
+    for (size_t i = 0; i < groups; i++) {
+        source[position++] = ')';
+    }
+    source[position++] = ';';
+    for (size_t i = 0; i < blocks; i++) {
+        source[position++] = '}';
+    }
+    source[position] = '\0';
+    return source;
+}
+
+static char* make_empty_blocks_source(size_t depth) {
+    if (depth > (SIZE_MAX - 2) / 2) {
+        return NULL;
+    }
+    size_t length = depth * 2 + 1;
+    char* source = (char*)malloc(length);
+    if (source == NULL) {
+        return NULL;
+    }
+    size_t position = 0;
+    for (size_t i = 0; i < depth; i++) {
+        source[position++] = '{';
+    }
+    for (size_t i = 0; i < depth; i++) {
+        source[position++] = '}';
+    }
+    source[position] = '\0';
+    return source;
+}
+
 static void test_recursion_limit(void) {
     size_t just_under = BEIZE_MAX_EXPRESSION_DEPTH - 1;
     size_t over_limit = BEIZE_MAX_EXPRESSION_DEPTH;
@@ -1777,6 +1896,36 @@ static void test_constrained_stack_recursion(void) {
     if (deepest != NULL) {
         run_stack_compile("127 nested groups on 32 KiB stack", deepest, 32 * 1024, true, NULL);
         free(deepest);
+    }
+    char* null_groups = make_nesting_source(0, BEIZE_MAX_EXPRESSION_DEPTH - 1);
+    CHECK(null_groups != NULL);
+    if (null_groups != NULL) {
+        run_stack_compile("127 nested groups around null on 32 KiB stack", null_groups, 32 * 1024, true, NULL);
+        free(null_groups);
+    }
+    char* blocks = make_empty_blocks_source(BEIZE_MAX_STATEMENT_DEPTH);
+    CHECK(blocks != NULL);
+    if (blocks != NULL) {
+        run_stack_compile("128 empty nested blocks on 32 KiB stack", blocks, 32 * 1024, true, NULL);
+        free(blocks);
+    }
+    char* blocks_with_statement = make_nesting_source(127, 0);
+    CHECK(blocks_with_statement != NULL);
+    if (blocks_with_statement != NULL) {
+        run_stack_compile("127 nested blocks around statement on 32 KiB stack", blocks_with_statement, 32 * 1024, true, NULL);
+        free(blocks_with_statement);
+    }
+    char* combined = make_nesting_source(127, 80);
+    CHECK(combined != NULL);
+    if (combined != NULL) {
+        run_stack_compile("127 nested blocks plus 80 groups on 32 KiB stack", combined, 32 * 1024, false, "nesting too deep");
+        free(combined);
+    }
+    char* near_limit = make_nesting_source(1, 127);
+    CHECK(near_limit != NULL);
+    if (near_limit != NULL) {
+        run_stack_compile("1 block plus 127 groups on 32 KiB stack", near_limit, 32 * 1024, true, NULL);
+        free(near_limit);
     }
     char* too_deep = make_group_source(BEIZE_MAX_EXPRESSION_DEPTH);
     CHECK(too_deep != NULL);
@@ -1980,6 +2129,7 @@ int main(void) {
     test_control_flow_bytecode();
     test_local_errors();
     test_disassembler_new_opcodes();
+    test_disassembler_sparse_overflow();
     test_limits_and_overflow();
     test_error_recovery_and_cleanup();
     test_numeric_literal_length_limit();

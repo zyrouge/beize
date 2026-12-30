@@ -8,6 +8,7 @@
 #include "common/constant.h"
 #include "common/darray.h"
 #include "compiler/parser.h"
+#include "vm/value.h"
 #include "vm/vm.h"
 
 void* __real_malloc(size_t size);
@@ -336,6 +337,22 @@ static void test_string_copy_poison(void) {
     CHECK(alloc_probe_live_count == 0);
 }
 
+static void test_concat_alias_cleanup(void) {
+    alloc_probe_reset();
+    CHECK(alloc_probe_live_count == 0);
+    beize_value a;
+    beize_value b;
+    beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
+    beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
+    CHECK(beize_value_concat(&a, &b, &a) == 0);
+    CHECK(alloc_probe_live_count == 2);
+    CHECK(a.type == BEIZE_VALUE_STRING && a.as.string.owned != NULL);
+    CHECK(beize_value_concat(&a, &b, &a) == 0);
+    CHECK(alloc_probe_live_count == 2);
+    beize_value_release(&a);
+    CHECK(alloc_probe_live_count == 0);
+}
+
 static void test_compiler_and_vm_cleanup(void) {
     alloc_probe_reset();
     CHECK(alloc_probe_live_count == 0);
@@ -444,6 +461,7 @@ int main(void) {
     test_constant_add_string_failures();
     test_builder_relocation_and_alias();
     test_string_copy_poison();
+    test_concat_alias_cleanup();
     test_compiler_and_vm_cleanup();
     test_vm_allocation_failure_cleanup();
     test_compiler_allocation_failure_cleanup();

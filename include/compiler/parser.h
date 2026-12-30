@@ -7,6 +7,8 @@
 
 #define BEIZE_MAX_EXPRESSION_DEPTH 128
 #define BEIZE_MAX_STATEMENT_DEPTH 128
+/* Shared recursion budget for nested statements and expressions. */
+#define BEIZE_MAX_COMBINED_DEPTH 130
 #define BEIZE_MAX_LOCALS 256
 
 typedef struct {

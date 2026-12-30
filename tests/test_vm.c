@@ -443,6 +443,24 @@ static void test_handcrafted_chunks(void) {
     beize_chunk_free(&chunk);
 
     beize_chunk_init(&chunk);
+    const uint8_t jump_into_constant_operand[] = {
+        (uint8_t)BEIZE_OP_JUMP, 0x00, 0x01,
+        (uint8_t)BEIZE_OP_CONSTANT, (uint8_t)BEIZE_OP_RETURN,
+    };
+    chunk_append_bytes(&chunk, jump_into_constant_operand, sizeof(jump_into_constant_operand), 1);
+    expect_chunk_runtime_error("jump into constant operand", &chunk, &constants, "invalid jump target");
+    beize_chunk_free(&chunk);
+
+    beize_chunk_init(&chunk);
+    const uint8_t loop_into_operand[] = {
+        (uint8_t)BEIZE_OP_TRUE,
+        (uint8_t)BEIZE_OP_LOOP, 0x00, 0x01,
+    };
+    chunk_append_bytes(&chunk, loop_into_operand, sizeof(loop_into_operand), 1);
+    expect_chunk_runtime_error("loop into operand", &chunk, &constants, "invalid jump target");
+    beize_chunk_free(&chunk);
+
+    beize_chunk_init(&chunk);
     const uint8_t invalid_backward_jump[] = {(uint8_t)BEIZE_OP_LOOP, 0x00, 0x05};
     chunk_append_bytes(&chunk, invalid_backward_jump, sizeof(invalid_backward_jump), 1);
     expect_chunk_runtime_error("invalid backward loop target", &chunk, &constants, "invalid jump target");
@@ -505,6 +523,66 @@ static void test_handcrafted_chunks(void) {
     beize_constant_array_free(&constants);
 }
 
+static bool value_string_is(const beize_value* value, const char* text, size_t length) {
+    if (value == NULL || value->type != BEIZE_VALUE_STRING || value->as.string.length != length) {
+        return false;
+    }
+    for (size_t i = 0; i < length; i++) {
+        if (value->as.string.bytes == NULL || value->as.string.bytes[i] != (uint8_t)text[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void test_value_concat_aliasing(void) {
+    beize_value a;
+    beize_value b;
+
+    beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
+    beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
+    CHECK(beize_value_concat(&a, &b, &a) == 0);
+    CHECK(value_string_is(&a, "ab", 2));
+    CHECK(value_string_is(&b, "b", 1));
+    beize_value_release(&a);
+
+    beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
+    beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
+    CHECK(beize_value_concat(&a, &b, &b) == 0);
+    CHECK(value_string_is(&a, "a", 1));
+    CHECK(value_string_is(&b, "ab", 2));
+    beize_value_release(&b);
+
+    beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
+    beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
+    CHECK(beize_value_concat(&a, &b, &a) == 0);
+    CHECK(beize_value_concat(&a, &b, &a) == 0);
+    CHECK(value_string_is(&a, "abb", 3));
+    CHECK(value_string_is(&b, "b", 1));
+    beize_value_release(&a);
+
+    beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
+    beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
+    CHECK(beize_value_concat(&a, &b, &b) == 0);
+    CHECK(beize_value_concat(&a, &b, &b) == 0);
+    CHECK(value_string_is(&a, "a", 1));
+    CHECK(value_string_is(&b, "aab", 3));
+    beize_value_release(&b);
+
+    beize_value_init_string_borrowed(&a, (const uint8_t*)"x", 1);
+    CHECK(beize_value_concat(&a, &a, &a) == 0);
+    CHECK(value_string_is(&a, "xx", 2));
+    beize_value_release(&a);
+
+    beize_value invalid;
+    beize_value_init_string_borrowed(&invalid, NULL, 1);
+    beize_value_init_string_borrowed(&a, (const uint8_t*)"keep", 4);
+    CHECK(beize_value_concat(&invalid, &a, &a) == -1);
+    CHECK(value_string_is(&a, "keep", 4));
+    beize_value_release(&a);
+    beize_value_release(&invalid);
+}
+
 static void test_value_helpers(void) {
     beize_value left;
     beize_value right;
@@ -538,6 +616,7 @@ static void test_value_helpers(void) {
 
     beize_value_init_number(&left, 1.0);
     beize_value_init_string_borrowed(&right, (const uint8_t*)"x", 1);
+    beize_value_init_null(&result);
     CHECK(beize_value_concat(&left, &right, &result) == 0);
     beize_value_release(&result);
 }
@@ -549,6 +628,7 @@ int main(void) {
     test_runtime_errors();
     test_handcrafted_chunks();
     test_value_helpers();
+    test_value_concat_aliasing();
 
     printf("test_vm: %d checks, %d failures\n", test_checks, test_failures);
     return test_failures == 0 ? 0 : 1;

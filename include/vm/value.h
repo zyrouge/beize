@@ -47,7 +47,11 @@ bool beize_value_equals(const beize_value* left, const beize_value* right);
 
 int beize_value_write(const beize_value* value, FILE* stream);
 
-/* Concatenates the print conversion of both values into a new owned string. */
+/* Concatenates the print conversion of both values into a new owned string.
+ * result must be initialized with beize_value_init_* or previously released,
+ * and may alias left or right. On failure result is unchanged; on success any
+ * previous result value is released and result owns the new string.
+ */
 int beize_value_concat(const beize_value* left, const beize_value* right, beize_value* result);
 
 #endif

@@ -6,6 +6,13 @@
 #include "common/op_code.h"
 #include "compiler/lexer.h"
 
+/* Keep recursive parser frames small and stable on constrained stacks under -O2. */
+#if defined(__GNUC__) || defined(__clang__)
+#define BEIZE_PARSER_NOINLINE __attribute__((noinline))
+#else
+#define BEIZE_PARSER_NOINLINE
+#endif
+
 typedef enum {
     BEIZE_PREC_NONE,
     BEIZE_PREC_ASSIGNMENT,
@@ -32,6 +39,7 @@ typedef struct {
     bool had_error;
     size_t expression_depth;
     size_t statement_depth;
+    size_t nesting_depth;
     beize_local* locals;
     int local_count;
     int* scope_starts;
@@ -62,12 +70,12 @@ static bool parser_check(const beize_parser* parser, beize_token_type type) {
     return parser->current.type == type;
 }
 
-static void parser_advance(beize_parser* parser) {
+static BEIZE_PARSER_NOINLINE void parser_advance(beize_parser* parser) {
     beize_token_free(&parser->current);
     parser->current = beize_lexer_next_token(&parser->lexer);
 }
 
-static bool parser_next_is(beize_parser* parser, beize_token_type type) {
+static BEIZE_PARSER_NOINLINE bool parser_next_is(beize_parser* parser, beize_token_type type) {
     beize_lexer lookahead = parser->lexer;
     beize_token next = beize_lexer_next_token(&lookahead);
     bool matches = next.type == type;
@@ -287,7 +295,7 @@ static beize_precedence parser_infix_precedence(const beize_parser* parser) {
     }
 }
 
-static bool parser_parse_prefix(beize_parser* parser) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_prefix(beize_parser* parser) {
     beize_token_type type = parser->current.type;
     size_t line = parser->current.span.start.line;
     switch (type) {
@@ -374,7 +382,7 @@ static bool parser_parse_prefix(beize_parser* parser) {
     }
 }
 
-static bool parser_parse_infix(beize_parser* parser, beize_precedence precedence) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_infix(beize_parser* parser, beize_precedence precedence) {
     beize_token_type operator_type = parser->current.type;
     size_t line = parser->current.span.start.line;
     if (operator_type == BEIZE_TOKEN_EQUAL) {
@@ -422,12 +430,17 @@ static bool parser_parse_infix(beize_parser* parser, beize_precedence precedence
     }
 }
 
-static bool parser_parse_expression(beize_parser* parser, beize_precedence min_precedence) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_expression(beize_parser* parser, beize_precedence min_precedence) {
     if (parser->expression_depth >= BEIZE_MAX_EXPRESSION_DEPTH) {
         parser_error_current(parser, "expression nesting too deep");
         return false;
     }
+    if (parser->nesting_depth >= BEIZE_MAX_COMBINED_DEPTH) {
+        parser_error_current(parser, "nesting too deep");
+        return false;
+    }
     parser->expression_depth++;
+    parser->nesting_depth++;
     bool result = false;
     if (min_precedence <= BEIZE_PREC_ASSIGNMENT && parser_check(parser, BEIZE_TOKEN_IDENTIFIER) && parser_next_is(parser, BEIZE_TOKEN_EQUAL)) {
         size_t line = parser->current.span.start.line;
@@ -464,10 +477,11 @@ static bool parser_parse_expression(beize_parser* parser, beize_precedence min_p
     result = true;
 finish:
     parser->expression_depth--;
+    parser->nesting_depth--;
     return result;
 }
 
-static bool parser_parse_if(beize_parser* parser) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_if(beize_parser* parser) {
     size_t line = parser->current.span.start.line;
     parser_advance(parser);
     if (!parser_check(parser, BEIZE_TOKEN_LEFT_PAREN)) {
@@ -514,7 +528,7 @@ static bool parser_parse_if(beize_parser* parser) {
     return parser_patch_forward_jump(parser, jump_operand, end_label);
 }
 
-static bool parser_parse_while(beize_parser* parser) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_while(beize_parser* parser) {
     size_t line = parser->current.span.start.line;
     parser_advance(parser);
     if (!parser_check(parser, BEIZE_TOKEN_LEFT_PAREN)) {
@@ -551,7 +565,7 @@ static bool parser_parse_while(beize_parser* parser) {
     return parser_emit_opcode(parser, BEIZE_OP_POP, line);
 }
 
-static bool parser_parse_declaration(beize_parser* parser) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_declaration(beize_parser* parser) {
     size_t name_length = 0;
     const uint8_t* name = parser_token_name_bytes(parser, &name_length);
     if (parser_same_scope_has_local(parser, name, name_length)) {
@@ -584,7 +598,7 @@ static bool parser_parse_declaration(beize_parser* parser) {
     return true;
 }
 
-static bool parser_parse_block(beize_parser* parser) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_block(beize_parser* parser) {
     parser_advance(parser);
     if (!parser_begin_scope(parser)) {
         return false;
@@ -606,7 +620,7 @@ static bool parser_parse_block(beize_parser* parser) {
     return parser_end_scope(parser, end_line);
 }
 
-static bool parser_parse_statement_inner(beize_parser* parser, bool allow_declaration) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_statement_inner(beize_parser* parser, bool allow_declaration) {
     if (parser_check(parser, BEIZE_TOKEN_LEFT_BRACE)) {
         return parser_parse_block(parser);
     }
@@ -658,14 +672,20 @@ static bool parser_parse_statement_inner(beize_parser* parser, bool allow_declar
     return parser_emit_opcode(parser, BEIZE_OP_POP, line);
 }
 
-static bool parser_parse_statement(beize_parser* parser, bool allow_declaration) {
+static BEIZE_PARSER_NOINLINE bool parser_parse_statement(beize_parser* parser, bool allow_declaration) {
     if (parser->statement_depth >= BEIZE_MAX_STATEMENT_DEPTH) {
         parser_error_current(parser, "statement nesting too deep");
         return false;
     }
+    if (parser->nesting_depth >= BEIZE_MAX_COMBINED_DEPTH) {
+        parser_error_current(parser, "nesting too deep");
+        return false;
+    }
     parser->statement_depth++;
+    parser->nesting_depth++;
     bool result = parser_parse_statement_inner(parser, allow_declaration);
     parser->statement_depth--;
+    parser->nesting_depth--;
     return result;
 }
 
@@ -714,6 +734,7 @@ bool beize_compile(const uint8_t* source, size_t length, beize_chunk* chunk, bei
     parser.had_error = false;
     parser.expression_depth = 0;
     parser.statement_depth = 0;
+    parser.nesting_depth = 0;
     parser.locals = locals;
     parser.local_count = 0;
     parser.scope_starts = scope_starts;

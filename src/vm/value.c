@@ -231,7 +231,6 @@ int beize_value_concat(const beize_value* left, const beize_value* right, beize_
     if (left == NULL || right == NULL || result == NULL) {
         return -1;
     }
-    beize_value_init_null(result);
     beize_string_builder builder;
     beize_string_builder_init(&builder);
     if (value_append_text(left, &builder) != 0 || value_append_text(right, &builder) != 0) {
@@ -251,9 +250,13 @@ int beize_value_concat(const beize_value* left, const beize_value* right, beize_
         free(object);
         return -1;
     }
-    result->type = BEIZE_VALUE_STRING;
-    result->as.string.bytes = object->string.bytes;
-    result->as.string.length = object->string.length;
-    result->as.string.owned = object;
+    beize_value concatenated;
+    beize_value_init_null(&concatenated);
+    concatenated.type = BEIZE_VALUE_STRING;
+    concatenated.as.string.bytes = object->string.bytes;
+    concatenated.as.string.length = object->string.length;
+    concatenated.as.string.owned = object;
+    beize_value_release(result);
+    *result = concatenated;
     return 0;
 }

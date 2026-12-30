@@ -126,8 +126,41 @@ static bool vm_read_short_be(beize_vm* vm, int* out) {
     return true;
 }
 
+static bool vm_is_instruction_boundary(const beize_chunk* chunk, int target) {
+    if (target < 0 || target >= chunk->count) {
+        return false;
+    }
+    int offset = 0;
+    while (offset < target) {
+        uint8_t op_code = chunk->codes[offset];
+        int size = 1;
+        switch (op_code) {
+            case BEIZE_OP_CONSTANT:
+            case BEIZE_OP_GET_LOCAL:
+            case BEIZE_OP_SET_LOCAL:
+                size = 2;
+                break;
+            case BEIZE_OP_JUMP:
+            case BEIZE_OP_JUMP_IF_FALSE:
+            case BEIZE_OP_LOOP:
+                size = 3;
+                break;
+            default:
+                if (op_code > (uint8_t)BEIZE_OP_LOOP) {
+                    return false;
+                }
+                break;
+        }
+        if (size > chunk->count - offset) {
+            return false;
+        }
+        offset += size;
+    }
+    return offset == target;
+}
+
 static bool vm_jump_target_valid(const beize_vm* vm, int target) {
-    return target >= 0 && target < vm->chunk->count;
+    return target >= 0 && target < vm->chunk->count && vm_is_instruction_boundary(vm->chunk, target);
 }
 
 static bool vm_execute(beize_vm* vm) {
@@ -217,6 +250,7 @@ static bool vm_execute(beize_vm* vm) {
                 beize_value* right = &vm->stack[vm->stack_count - 1];
                 if (left->type == BEIZE_VALUE_STRING || right->type == BEIZE_VALUE_STRING) {
                     beize_value result;
+                    beize_value_init_null(&result);
                     if (beize_value_concat(left, right, &result) != 0) {
                         return vm_abort(vm, "out of memory");
                     }
