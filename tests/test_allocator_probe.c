@@ -7,6 +7,7 @@
 #include "common/chunk.h"
 #include "common/constant.h"
 #include "common/darray.h"
+#include "common/op_code.h"
 #include "compiler/parser.h"
 #include "vm/value.h"
 #include "vm/vm.h"
@@ -337,20 +338,54 @@ static void test_string_copy_poison(void) {
     CHECK(alloc_probe_live_count == 0);
 }
 
-static void test_concat_alias_cleanup(void) {
+static void test_concat_cleanup(void) {
     alloc_probe_reset();
     CHECK(alloc_probe_live_count == 0);
     beize_value a;
     beize_value b;
     beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
     beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
-    CHECK(beize_value_concat(&a, &b, &a) == 0);
+
+    beize_value fresh;
+    CHECK(beize_value_concat(&a, &b, &fresh) == 0);
+    CHECK(alloc_probe_live_count == 2);
+    CHECK(fresh.type == BEIZE_VALUE_STRING && fresh.as.string.owned != NULL);
+    beize_value_release(&fresh);
+    CHECK(alloc_probe_live_count == 0);
+
+    for (size_t fail_after = 0; fail_after < 2; fail_after++) {
+        alloc_probe_reset();
+        alloc_probe_fail_after_allocations(fail_after);
+        beize_value failed;
+        CHECK(beize_value_concat(&a, &b, &failed) == -1);
+        CHECK(failed.type == BEIZE_VALUE_NULL);
+        CHECK(alloc_probe_live_count == 0);
+    }
+
+    beize_value invalid;
+    beize_value_init_string_borrowed(&invalid, NULL, 1);
+    beize_value rejected;
+    CHECK(beize_value_concat(&invalid, &b, &rejected) == -1);
+    CHECK(rejected.type == BEIZE_VALUE_NULL);
+    CHECK(alloc_probe_live_count == 0);
+
+    alloc_probe_reset();
+    CHECK(beize_value_concat_replace(&a, &b, &a) == 0);
     CHECK(alloc_probe_live_count == 2);
     CHECK(a.type == BEIZE_VALUE_STRING && a.as.string.owned != NULL);
-    CHECK(beize_value_concat(&a, &b, &a) == 0);
+    CHECK(beize_value_concat_replace(&a, &b, &a) == 0);
     CHECK(alloc_probe_live_count == 2);
+    for (size_t fail_after = 0; fail_after < 2; fail_after++) {
+        alloc_probe_reset();
+        alloc_probe_fail_after_allocations(fail_after);
+        CHECK(beize_value_concat_replace(&a, &b, &a) == -1);
+        CHECK(alloc_probe_live_count == 2);
+        CHECK(a.type == BEIZE_VALUE_STRING && a.as.string.owned != NULL);
+    }
+    alloc_probe_reset();
     beize_value_release(&a);
     CHECK(alloc_probe_live_count == 0);
+    beize_value_release(&invalid);
 }
 
 static void test_compiler_and_vm_cleanup(void) {
@@ -410,7 +445,7 @@ static void test_vm_allocation_failure_cleanup(void) {
         return;
     }
     size_t baseline = alloc_probe_live_count;
-    for (size_t fail_after = 0; fail_after < 16; fail_after++) {
+    for (size_t fail_after = 0; fail_after < 32; fail_after++) {
         alloc_probe_reset();
         alloc_probe_fail_after_allocations(fail_after);
         FILE* output = fopen("/dev/null", "wb");
@@ -418,13 +453,50 @@ static void test_vm_allocation_failure_cleanup(void) {
         if (output != NULL) {
             beize_runtime_error runtime_error;
             bool ran = beize_vm_run(&chunk, &constants, output, &runtime_error);
-            (void)ran;
+            if (fail_after == 0) {
+                CHECK(!ran);
+                CHECK(runtime_error.message != NULL);
+                if (runtime_error.message != NULL) {
+                    const uint8_t expected_message[] = "out of memory";
+                    CHECK(bytes_length(runtime_error.message) == 13);
+                    CHECK(bytes_equal((const uint8_t*)runtime_error.message, expected_message, 13));
+                }
+            }
+            if (fail_after == 31) {
+                CHECK(ran);
+            }
             fclose(output);
         }
         CHECK(alloc_probe_live_count == baseline);
     }
     beize_chunk_free(&chunk);
     beize_constant_array_free(&constants);
+    CHECK(alloc_probe_live_count == 0);
+}
+
+static void test_vm_runtime_error_cleanup(void) {
+    alloc_probe_reset();
+    CHECK(alloc_probe_live_count == 0);
+    beize_chunk chunk;
+    beize_chunk_init(&chunk);
+    CHECK(beize_chunk_append(&chunk, (uint8_t)BEIZE_OP_TRUE, 1) == 0);
+    size_t baseline = alloc_probe_live_count;
+    FILE* output = fopen("/dev/null", "wb");
+    CHECK(output != NULL);
+    if (output != NULL) {
+        beize_runtime_error runtime_error;
+        bool ran = beize_vm_run(&chunk, NULL, output, &runtime_error);
+        CHECK(!ran);
+        CHECK(runtime_error.message != NULL);
+        if (runtime_error.message != NULL) {
+            const uint8_t expected_message[] = "unexpected end of bytecode";
+            CHECK(bytes_length(runtime_error.message) == 26);
+            CHECK(bytes_equal((const uint8_t*)runtime_error.message, expected_message, 26));
+        }
+        CHECK(alloc_probe_live_count == baseline);
+        fclose(output);
+    }
+    beize_chunk_free(&chunk);
     CHECK(alloc_probe_live_count == 0);
 }
 
@@ -461,9 +533,10 @@ int main(void) {
     test_constant_add_string_failures();
     test_builder_relocation_and_alias();
     test_string_copy_poison();
-    test_concat_alias_cleanup();
+    test_concat_cleanup();
     test_compiler_and_vm_cleanup();
     test_vm_allocation_failure_cleanup();
+    test_vm_runtime_error_cleanup();
     test_compiler_allocation_failure_cleanup();
 
     CHECK(alloc_probe_live_count == 0);

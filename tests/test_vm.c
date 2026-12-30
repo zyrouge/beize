@@ -461,6 +461,27 @@ static void test_handcrafted_chunks(void) {
     beize_chunk_free(&chunk);
 
     beize_chunk_init(&chunk);
+    const uint8_t jump_over_unknown_opcode[] = {
+        (uint8_t)BEIZE_OP_JUMP, 0x00, 0x01,
+        200,
+        (uint8_t)BEIZE_OP_TRUE,
+        (uint8_t)BEIZE_OP_RETURN,
+    };
+    chunk_append_bytes(&chunk, jump_over_unknown_opcode, sizeof(jump_over_unknown_opcode), 1);
+    expect_chunk_runtime_error("jump over unknown opcode", &chunk, &constants, "invalid jump target");
+    beize_chunk_free(&chunk);
+
+    beize_chunk_init(&chunk);
+    const uint8_t jump_to_unknown_opcode[] = {
+        (uint8_t)BEIZE_OP_JUMP, 0x00, 0x00,
+        200,
+        (uint8_t)BEIZE_OP_RETURN,
+    };
+    chunk_append_bytes(&chunk, jump_to_unknown_opcode, sizeof(jump_to_unknown_opcode), 1);
+    expect_chunk_runtime_error("jump to unknown opcode", &chunk, &constants, "invalid opcode");
+    beize_chunk_free(&chunk);
+
+    beize_chunk_init(&chunk);
     const uint8_t invalid_backward_jump[] = {(uint8_t)BEIZE_OP_LOOP, 0x00, 0x05};
     chunk_append_bytes(&chunk, invalid_backward_jump, sizeof(invalid_backward_jump), 1);
     expect_chunk_runtime_error("invalid backward loop target", &chunk, &constants, "invalid jump target");
@@ -535,52 +556,54 @@ static bool value_string_is(const beize_value* value, const char* text, size_t l
     return true;
 }
 
-static void test_value_concat_aliasing(void) {
+static void test_value_concat_replace_aliasing(void) {
     beize_value a;
     beize_value b;
 
     beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
     beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
-    CHECK(beize_value_concat(&a, &b, &a) == 0);
+    CHECK(beize_value_concat_replace(&a, &b, &a) == 0);
     CHECK(value_string_is(&a, "ab", 2));
     CHECK(value_string_is(&b, "b", 1));
     beize_value_release(&a);
 
     beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
     beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
-    CHECK(beize_value_concat(&a, &b, &b) == 0);
+    CHECK(beize_value_concat_replace(&a, &b, &b) == 0);
     CHECK(value_string_is(&a, "a", 1));
     CHECK(value_string_is(&b, "ab", 2));
     beize_value_release(&b);
 
     beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
     beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
-    CHECK(beize_value_concat(&a, &b, &a) == 0);
-    CHECK(beize_value_concat(&a, &b, &a) == 0);
+    CHECK(beize_value_concat_replace(&a, &b, &a) == 0);
+    CHECK(beize_value_concat_replace(&a, &b, &a) == 0);
     CHECK(value_string_is(&a, "abb", 3));
     CHECK(value_string_is(&b, "b", 1));
     beize_value_release(&a);
 
     beize_value_init_string_borrowed(&a, (const uint8_t*)"a", 1);
     beize_value_init_string_borrowed(&b, (const uint8_t*)"b", 1);
-    CHECK(beize_value_concat(&a, &b, &b) == 0);
-    CHECK(beize_value_concat(&a, &b, &b) == 0);
+    CHECK(beize_value_concat_replace(&a, &b, &b) == 0);
+    CHECK(beize_value_concat_replace(&a, &b, &b) == 0);
     CHECK(value_string_is(&a, "a", 1));
     CHECK(value_string_is(&b, "aab", 3));
     beize_value_release(&b);
 
     beize_value_init_string_borrowed(&a, (const uint8_t*)"x", 1);
-    CHECK(beize_value_concat(&a, &a, &a) == 0);
+    CHECK(beize_value_concat_replace(&a, &a, &a) == 0);
     CHECK(value_string_is(&a, "xx", 2));
     beize_value_release(&a);
 
     beize_value invalid;
     beize_value_init_string_borrowed(&invalid, NULL, 1);
     beize_value_init_string_borrowed(&a, (const uint8_t*)"keep", 4);
-    CHECK(beize_value_concat(&invalid, &a, &a) == -1);
+    CHECK(beize_value_concat_replace(&invalid, &a, &a) == -1);
     CHECK(value_string_is(&a, "keep", 4));
     beize_value_release(&a);
     beize_value_release(&invalid);
+
+    CHECK(beize_value_concat_replace(NULL, NULL, NULL) == -1);
 }
 
 static void test_value_helpers(void) {
@@ -616,9 +639,21 @@ static void test_value_helpers(void) {
 
     beize_value_init_number(&left, 1.0);
     beize_value_init_string_borrowed(&right, (const uint8_t*)"x", 1);
-    beize_value_init_null(&result);
+    /* Fresh output storage intentionally left uninitialized before concat. */
     CHECK(beize_value_concat(&left, &right, &result) == 0);
+    CHECK(value_string_is(&result, "1x", 2));
     beize_value_release(&result);
+
+    beize_value invalid;
+    beize_value_init_string_borrowed(&invalid, NULL, 1);
+    /* Failure still initializes fresh output to null. */
+    CHECK(beize_value_concat(&invalid, &right, &result) == -1);
+    CHECK(result.type == BEIZE_VALUE_NULL);
+    beize_value_release(&result);
+    beize_value_release(&invalid);
+    CHECK(beize_value_concat(NULL, &right, &result) == -1);
+    CHECK(result.type == BEIZE_VALUE_NULL);
+    CHECK(beize_value_concat(&left, &right, NULL) == -1);
 }
 
 int main(void) {
@@ -628,7 +663,7 @@ int main(void) {
     test_runtime_errors();
     test_handcrafted_chunks();
     test_value_helpers();
-    test_value_concat_aliasing();
+    test_value_concat_replace_aliasing();
 
     printf("test_vm: %d checks, %d failures\n", test_checks, test_failures);
     return test_failures == 0 ? 0 : 1;
