@@ -4,8 +4,11 @@
 #include <stdio.h>
 
 #include "common/beize_string.h"
+#include "common/chunk.h"
 #include "common/constant.h"
 #include "common/darray.h"
+#include "compiler/parser.h"
+#include "vm/vm.h"
 
 void* __real_malloc(size_t size);
 void* __real_realloc(void* pointer, size_t size);
@@ -142,6 +145,14 @@ static bool bytes_equal(const uint8_t* left, const uint8_t* right, size_t length
         }
     }
     return true;
+}
+
+static size_t bytes_length(const char* text) {
+    size_t length = 0;
+    while (text[length] != '\0') {
+        length++;
+    }
+    return length;
 }
 
 static bool constant_string_matches(const beize_constant_array* constants, int index, const uint8_t* expected, size_t length) {
@@ -325,11 +336,117 @@ static void test_string_copy_poison(void) {
     CHECK(alloc_probe_live_count == 0);
 }
 
+static void test_compiler_and_vm_cleanup(void) {
+    alloc_probe_reset();
+    CHECK(alloc_probe_live_count == 0);
+    const char* source =
+        "i := 0; total := \"\";\n"
+        "while (i < 50) {\n"
+        "  s := \"a\\0\" + i;\n"
+        "  total = total + s;\n"
+        "  i = i + 1;\n"
+        "}\n"
+        "print(total == \"\");\n"
+        "print(\"ok\\0\");\n";
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
+    beize_compile_error error;
+    error.line = 0;
+    error.column = 0;
+    error.message = NULL;
+    bool compiled = beize_compile((const uint8_t*)source, bytes_length(source), &chunk, &constants, &error);
+    CHECK(compiled);
+    if (compiled) {
+        FILE* output = fopen("/dev/null", "wb");
+        CHECK(output != NULL);
+        if (output != NULL) {
+            beize_runtime_error runtime_error;
+            bool ran = beize_vm_run(&chunk, &constants, output, &runtime_error);
+            CHECK(ran);
+            fclose(output);
+        }
+    }
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+    CHECK(alloc_probe_live_count == 0);
+}
+
+static void test_vm_allocation_failure_cleanup(void) {
+    alloc_probe_reset();
+    CHECK(alloc_probe_live_count == 0);
+    const char* source = "a := \"x\" + \"y\"; b := a + \"z\"; print(b);";
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_chunk_init(&chunk);
+    beize_constant_array_init(&constants);
+    beize_compile_error error;
+    error.line = 0;
+    error.column = 0;
+    error.message = NULL;
+    bool compiled = beize_compile((const uint8_t*)source, bytes_length(source), &chunk, &constants, &error);
+    CHECK(compiled);
+    if (!compiled) {
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        return;
+    }
+    size_t baseline = alloc_probe_live_count;
+    for (size_t fail_after = 0; fail_after < 16; fail_after++) {
+        alloc_probe_reset();
+        alloc_probe_fail_after_allocations(fail_after);
+        FILE* output = fopen("/dev/null", "wb");
+        CHECK(output != NULL);
+        if (output != NULL) {
+            beize_runtime_error runtime_error;
+            bool ran = beize_vm_run(&chunk, &constants, output, &runtime_error);
+            (void)ran;
+            fclose(output);
+        }
+        CHECK(alloc_probe_live_count == baseline);
+    }
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+    CHECK(alloc_probe_live_count == 0);
+}
+
+static void test_compiler_allocation_failure_cleanup(void) {
+    const char* source =
+        "x := \"ab\";\n"
+        "while (x) {\n"
+        "  y := x + \"c\";\n"
+        "  print(y);\n"
+        "  x = \"\";\n"
+        "}\n";
+    for (size_t fail_after = 0; fail_after < 80; fail_after++) {
+        alloc_probe_reset();
+        CHECK(alloc_probe_live_count == 0);
+        alloc_probe_fail_after_allocations(fail_after);
+        beize_chunk chunk;
+        beize_constant_array constants;
+        beize_chunk_init(&chunk);
+        beize_constant_array_init(&constants);
+        beize_compile_error error;
+        error.line = 0;
+        error.column = 0;
+        error.message = NULL;
+        bool compiled = beize_compile((const uint8_t*)source, bytes_length(source), &chunk, &constants, &error);
+        (void)compiled;
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        CHECK(alloc_probe_live_count == 0);
+    }
+}
+
 int main(void) {
     test_constant_alias_poison();
     test_constant_add_string_failures();
     test_builder_relocation_and_alias();
     test_string_copy_poison();
+    test_compiler_and_vm_cleanup();
+    test_vm_allocation_failure_cleanup();
+    test_compiler_allocation_failure_cleanup();
 
     CHECK(alloc_probe_live_count == 0);
     printf("test_allocator_probe: %d checks, %d failures\n", probe_checks, probe_failures);

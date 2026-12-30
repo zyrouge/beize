@@ -34,6 +34,16 @@ const char* beize_op_code_name(beize_op_code op_code) {
             return "OP_PRINT";
         case BEIZE_OP_RETURN:
             return "OP_RETURN";
+        case BEIZE_OP_GET_LOCAL:
+            return "OP_GET_LOCAL";
+        case BEIZE_OP_SET_LOCAL:
+            return "OP_SET_LOCAL";
+        case BEIZE_OP_JUMP:
+            return "OP_JUMP";
+        case BEIZE_OP_JUMP_IF_FALSE:
+            return "OP_JUMP_IF_FALSE";
+        case BEIZE_OP_LOOP:
+            return "OP_LOOP";
         default:
             return "OP_?";
     }

@@ -6,6 +6,8 @@
 #include "common/types.h"
 
 #define BEIZE_MAX_EXPRESSION_DEPTH 128
+#define BEIZE_MAX_STATEMENT_DEPTH 128
+#define BEIZE_MAX_LOCALS 256
 
 typedef struct {
     size_t line;

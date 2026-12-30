@@ -58,12 +58,25 @@ if(BUILD_TESTING)
     )
     add_test(NAME compiler_tests COMMAND beize_test_compiler)
 
+    add_executable(beize_test_vm tests/test_vm.c)
+    target_link_libraries(beize_test_vm PRIVATE beize)
+    target_compile_options(beize_test_vm PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+    add_test(NAME vm_tests COMMAND beize_test_vm)
+
     add_test(NAME cli_dev_full
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_dev_full.sh $<TARGET_FILE:beize_cli>
     )
 
     add_test(NAME cli_closed_pipe
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_closed_pipe.sh $<TARGET_FILE:beize_cli>
+    )
+
+    add_test(NAME cli_run
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_run.sh $<TARGET_FILE:beize_cli>
     )
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID STREQUAL "GNU")

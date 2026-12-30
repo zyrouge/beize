@@ -60,7 +60,7 @@ static void beize_disassemble_write_escaped_byte(FILE* stream, uint8_t byte) {
 static int beize_disassemble_constant_instruction(FILE* stream, const beize_chunk* chunk, const beize_constant_array* constants, int offset) {
     int line = chunk->lines[offset];
     beize_disassemble_write_prefix(stream, offset, line, beize_op_code_name(BEIZE_OP_CONSTANT));
-    if (offset + 1 >= chunk->count) {
+    if (chunk->count - offset < 2) {
         beize_disassemble_write_text(stream, "\t<truncated>\n");
         return 1;
     }
@@ -87,6 +87,31 @@ static int beize_disassemble_constant_instruction(FILE* stream, const beize_chun
     return 2;
 }
 
+static int beize_disassemble_local_instruction(FILE* stream, const beize_chunk* chunk, int offset, beize_op_code op_code) {
+    int line = chunk->lines[offset];
+    beize_disassemble_write_prefix(stream, offset, line, beize_op_code_name(op_code));
+    if (chunk->count - offset < 2) {
+        beize_disassemble_write_text(stream, "\t<truncated>\n");
+        return 1;
+    }
+    fprintf(stream, "\t%d\n", (int)chunk->codes[offset + 1]);
+    return 2;
+}
+
+static int beize_disassemble_jump_instruction(FILE* stream, const beize_chunk* chunk, int offset, beize_op_code op_code) {
+    int line = chunk->lines[offset];
+    beize_disassemble_write_prefix(stream, offset, line, beize_op_code_name(op_code));
+    if (chunk->count - offset < 3) {
+        beize_disassemble_write_text(stream, "\t<truncated>\n");
+        return 1;
+    }
+    int distance = ((int)chunk->codes[offset + 1] << 8) | (int)chunk->codes[offset + 2];
+    int after_operand = offset + 3;
+    int target = op_code == BEIZE_OP_LOOP ? after_operand - distance : after_operand + distance;
+    fprintf(stream, "\t%d -> %d\n", distance, target);
+    return 3;
+}
+
 void beize_disassemble_chunk(FILE* stream, const beize_chunk* chunk, const beize_constant_array* constants) {
     if (stream == NULL || chunk == NULL) {
         return;
@@ -107,6 +132,12 @@ int beize_disassemble_instruction(FILE* stream, const beize_chunk* chunk, const 
     uint8_t op_code = chunk->codes[offset];
     if (op_code == (uint8_t)BEIZE_OP_CONSTANT) {
         return beize_disassemble_constant_instruction(stream, chunk, constants, offset);
+    }
+    if (op_code == (uint8_t)BEIZE_OP_GET_LOCAL || op_code == (uint8_t)BEIZE_OP_SET_LOCAL) {
+        return beize_disassemble_local_instruction(stream, chunk, offset, (beize_op_code)op_code);
+    }
+    if (op_code == (uint8_t)BEIZE_OP_JUMP || op_code == (uint8_t)BEIZE_OP_JUMP_IF_FALSE || op_code == (uint8_t)BEIZE_OP_LOOP) {
+        return beize_disassemble_jump_instruction(stream, chunk, offset, (beize_op_code)op_code);
     }
     int line = chunk->lines[offset];
     beize_disassemble_write_prefix(stream, offset, line, beize_op_code_name((beize_op_code)op_code));

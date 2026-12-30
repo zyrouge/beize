@@ -168,7 +168,31 @@ static beize_token lexer_scan_identifier(beize_lexer* lexer, beize_cursor start)
     if (lexer_slice_equals(lexer, start_offset, end_offset, "print", 5)) {
         return lexer_make_token(lexer, BEIZE_TOKEN_PRINT, start);
     }
-    return lexer_make_illegal(lexer, start, "unknown identifier");
+    if (lexer_slice_equals(lexer, start_offset, end_offset, "if", 2)) {
+        return lexer_make_token(lexer, BEIZE_TOKEN_IF, start);
+    }
+    if (lexer_slice_equals(lexer, start_offset, end_offset, "else", 4)) {
+        return lexer_make_token(lexer, BEIZE_TOKEN_ELSE, start);
+    }
+    if (lexer_slice_equals(lexer, start_offset, end_offset, "while", 5)) {
+        return lexer_make_token(lexer, BEIZE_TOKEN_WHILE, start);
+    }
+    const char* reserved[] = {
+        "return", "break", "continue", "try", "catch", "throw",
+        "import", "as", "when", "match", "for", "async", "await",
+        "only", "is", "static",
+    };
+    for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
+        const char* word = reserved[i];
+        size_t word_length = 0;
+        while (word[word_length] != '\0') {
+            word_length++;
+        }
+        if (lexer_slice_equals(lexer, start_offset, end_offset, word, word_length)) {
+            return lexer_make_illegal(lexer, start, "reserved keyword is not supported");
+        }
+    }
+    return lexer_make_token(lexer, BEIZE_TOKEN_IDENTIFIER, start);
 }
 
 static void lexer_consume_number_tail(beize_lexer* lexer) {
@@ -858,6 +882,12 @@ beize_token beize_lexer_next_token(beize_lexer* lexer) {
         case ')':
             lexer_advance(lexer);
             return lexer_make_token(lexer, BEIZE_TOKEN_RIGHT_PAREN, start);
+        case '{':
+            lexer_advance(lexer);
+            return lexer_make_token(lexer, BEIZE_TOKEN_LEFT_BRACE, start);
+        case '}':
+            lexer_advance(lexer);
+            return lexer_make_token(lexer, BEIZE_TOKEN_RIGHT_BRACE, start);
         case ';':
             lexer_advance(lexer);
             return lexer_make_token(lexer, BEIZE_TOKEN_SEMICOLON, start);
@@ -885,6 +915,13 @@ beize_token beize_lexer_next_token(beize_lexer* lexer) {
             if (lexer_peek(lexer, 0) == '=') {
                 lexer_advance(lexer);
                 return lexer_make_token(lexer, BEIZE_TOKEN_EQUAL_EQUAL, start);
+            }
+            return lexer_make_token(lexer, BEIZE_TOKEN_EQUAL, start);
+        case ':':
+            lexer_advance(lexer);
+            if (lexer_peek(lexer, 0) == '=') {
+                lexer_advance(lexer);
+                return lexer_make_token(lexer, BEIZE_TOKEN_COLON_EQUAL, start);
             }
             return lexer_make_illegal(lexer, start, "unexpected character");
         case '<':

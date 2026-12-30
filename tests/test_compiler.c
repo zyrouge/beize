@@ -440,14 +440,21 @@ static void test_lexer_basics_and_spans(void) {
     CHECK(token.span.start.offset == 9 && token.span.end.offset == 9);
     beize_token_free(&token);
 
-    const char* illegal_source = "foo";
-    beize_lexer_init(&lexer, (const uint8_t*)illegal_source, strlen(illegal_source));
+    const char* identifier_source = "foo";
+    beize_lexer_init(&lexer, (const uint8_t*)identifier_source, strlen(identifier_source));
+    token = beize_lexer_next_token(&lexer);
+    CHECK(token.type == BEIZE_TOKEN_IDENTIFIER);
+    CHECK(token.error == NULL);
+    CHECK(token.span.start.line == 1 && token.span.start.column == 1);
+    CHECK(token.span.end.offset == 3 && token.span.end.column == 4);
+    beize_token_free(&token);
+
+    const char* reserved_source = "for";
+    beize_lexer_init(&lexer, (const uint8_t*)reserved_source, strlen(reserved_source));
     token = beize_lexer_next_token(&lexer);
     CHECK(token.type == BEIZE_TOKEN_ILLEGAL);
     CHECK(token.error != NULL);
-    CHECK(token.error != NULL && strstr(token.error, "identifier") != NULL);
-    CHECK(token.span.start.line == 1 && token.span.start.column == 1);
-    CHECK(token.span.end.offset == 3);
+    CHECK(token.error != NULL && strstr(token.error, "reserved") != NULL);
     beize_token_free(&token);
 
     const uint8_t nul_outside[] = {'1', 0x00, ';'};
@@ -977,10 +984,20 @@ static void test_op_codes(void) {
         "OP_POP",
         "OP_PRINT",
         "OP_RETURN",
+        "OP_GET_LOCAL",
+        "OP_SET_LOCAL",
+        "OP_JUMP",
+        "OP_JUMP_IF_FALSE",
+        "OP_LOOP",
     };
     CHECK((int)BEIZE_OP_CONSTANT == 0);
     CHECK((int)BEIZE_OP_RETURN == 15);
-    for (int i = 0; i < 16; i++) {
+    CHECK((int)BEIZE_OP_GET_LOCAL == 16);
+    CHECK((int)BEIZE_OP_SET_LOCAL == 17);
+    CHECK((int)BEIZE_OP_JUMP == 18);
+    CHECK((int)BEIZE_OP_JUMP_IF_FALSE == 19);
+    CHECK((int)BEIZE_OP_LOOP == 20);
+    for (int i = 0; i < 21; i++) {
         const char* name = beize_op_code_name((beize_op_code)i);
         CHECK(name != NULL);
         CHECK(name != NULL && strcmp(name, names[i]) == 0);
@@ -1047,6 +1064,376 @@ static void test_disassembler(void) {
     beize_constant_array_free(&constants);
 }
 
+static void test_new_lexer_tokens(void) {
+    const char* source = "if else while { } = := ident";
+    beize_lexer lexer;
+    beize_lexer_init(&lexer, (const uint8_t*)source, strlen(source));
+    beize_token_type expected[] = {
+        BEIZE_TOKEN_IF,
+        BEIZE_TOKEN_ELSE,
+        BEIZE_TOKEN_WHILE,
+        BEIZE_TOKEN_LEFT_BRACE,
+        BEIZE_TOKEN_RIGHT_BRACE,
+        BEIZE_TOKEN_EQUAL,
+        BEIZE_TOKEN_COLON_EQUAL,
+        BEIZE_TOKEN_IDENTIFIER,
+        BEIZE_TOKEN_EOF,
+    };
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        beize_token token = beize_lexer_next_token(&lexer);
+        CHECK(token.type == expected[i]);
+        beize_token_free(&token);
+    }
+
+    const char* reserved_words[] = {
+        "return", "break", "continue", "try", "catch", "throw", "import",
+        "as", "when", "match", "for", "async", "await", "only", "is", "static",
+    };
+    for (size_t i = 0; i < sizeof(reserved_words) / sizeof(reserved_words[0]); i++) {
+        beize_lexer_init(&lexer, (const uint8_t*)reserved_words[i], strlen(reserved_words[i]));
+        beize_token token = beize_lexer_next_token(&lexer);
+        CHECK(token.type == BEIZE_TOKEN_ILLEGAL);
+        CHECK(token.error != NULL && strstr(token.error, "reserved") != NULL);
+        beize_token_free(&token);
+    }
+
+    const char* identifier_prefixes[] = {"format", "iffy", "elsewhere", "while1", "r"};
+    for (size_t i = 0; i < sizeof(identifier_prefixes) / sizeof(identifier_prefixes[0]); i++) {
+        beize_lexer_init(&lexer, (const uint8_t*)identifier_prefixes[i], strlen(identifier_prefixes[i]));
+        beize_token token = beize_lexer_next_token(&lexer);
+        CHECK(token.type == BEIZE_TOKEN_IDENTIFIER);
+        CHECK(token.error == NULL);
+        beize_token_free(&token);
+    }
+
+    beize_lexer_init(&lexer, (const uint8_t*)":", 1);
+    beize_token token = beize_lexer_next_token(&lexer);
+    CHECK(token.type == BEIZE_TOKEN_ILLEGAL);
+    beize_token_free(&token);
+}
+
+static void test_control_flow_bytecode(void) {
+    const uint8_t expected_if[] = {
+        (uint8_t)BEIZE_OP_TRUE,
+        (uint8_t)BEIZE_OP_JUMP_IF_FALSE, 0, 7,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_CONSTANT, 0,
+        (uint8_t)BEIZE_OP_PRINT,
+        (uint8_t)BEIZE_OP_JUMP, 0, 1,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_RETURN,
+    };
+    expect_codes("if bytecode layout", "if (true) print(1);", expected_if, sizeof(expected_if));
+
+    const uint8_t expected_if_else[] = {
+        (uint8_t)BEIZE_OP_TRUE,
+        (uint8_t)BEIZE_OP_JUMP_IF_FALSE, 0, 7,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_CONSTANT, 0,
+        (uint8_t)BEIZE_OP_PRINT,
+        (uint8_t)BEIZE_OP_JUMP, 0, 4,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_CONSTANT, 1,
+        (uint8_t)BEIZE_OP_PRINT,
+        (uint8_t)BEIZE_OP_RETURN,
+    };
+    expect_codes("if else bytecode layout", "if (true) print(1); else print(2);", expected_if_else, sizeof(expected_if_else));
+
+    const uint8_t expected_while[] = {
+        (uint8_t)BEIZE_OP_FALSE,
+        (uint8_t)BEIZE_OP_JUMP_IF_FALSE, 0, 7,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_CONSTANT, 0,
+        (uint8_t)BEIZE_OP_PRINT,
+        (uint8_t)BEIZE_OP_LOOP, 0, 11,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_RETURN,
+    };
+    expect_codes("while bytecode layout", "while (false) print(1);", expected_while, sizeof(expected_while));
+
+    const uint8_t expected_locals[] = {
+        (uint8_t)BEIZE_OP_CONSTANT, 0,
+        (uint8_t)BEIZE_OP_CONSTANT, 1,
+        (uint8_t)BEIZE_OP_SET_LOCAL, 0,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_GET_LOCAL, 0,
+        (uint8_t)BEIZE_OP_PRINT,
+        (uint8_t)BEIZE_OP_RETURN,
+    };
+    expect_codes("local declaration assignment and read layout", "x := 1; x = 2; print(x);", expected_locals, sizeof(expected_locals));
+
+    const uint8_t expected_block_pop[] = {
+        (uint8_t)BEIZE_OP_CONSTANT, 0,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_RETURN,
+    };
+    expect_codes("block local pop on scope exit", "{ x := 1; }", expected_block_pop, sizeof(expected_block_pop));
+
+    const uint8_t expected_block_shadow[] = {
+        (uint8_t)BEIZE_OP_CONSTANT, 0,
+        (uint8_t)BEIZE_OP_CONSTANT, 1,
+        (uint8_t)BEIZE_OP_POP,
+        (uint8_t)BEIZE_OP_GET_LOCAL, 0,
+        (uint8_t)BEIZE_OP_PRINT,
+        (uint8_t)BEIZE_OP_RETURN,
+    };
+    expect_codes("outer local survives block exit", "x := 1; { y := 2; } print(x);", expected_block_shadow, sizeof(expected_block_shadow));
+
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_compile_error error;
+    bool compiled = compile_text("x := 1; if (x == 1) { y := x + 1; print(y); } else { x = 2; } while (x < 3) x = x + 1;", &chunk, &constants, &error);
+    CHECK(compiled);
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+}
+
+static void test_local_errors(void) {
+    expect_failure("self reference in initializer", "x := x;", "undefined variable");
+    expect_failure("self reference with outer missing", "x := x + 1;", "undefined variable");
+    expect_failure("same scope redeclaration", "x := 1; x := 2;", "redeclaration");
+    expect_failure("block redeclaration", "{ x := 1; x := 2; }", "redeclaration");
+    expect_failure("undefined read", "print(x);", "undefined variable");
+    expect_failure("undefined assignment", "x = 1;", "undefined variable");
+    expect_failure("undefined chained assignment", "a := 1; a = b = 2;", "undefined variable");
+    expect_failure("declaration directly under if", "if (true) x := 1;", "declaration must be in a block");
+    expect_failure("declaration directly under while", "while (false) x := 1;", "declaration must be in a block");
+    expect_failure("declaration directly under else", "if (true) print(1); else x := 1;", "declaration must be in a block");
+    expect_failure("block local escapes scope", "if (true) { x := 1; } print(x);", "undefined variable");
+    expect_failure("invalid numeric assignment target", "1 = 2;", "invalid assignment target");
+    expect_failure("invalid grouped assignment target", "a := 1; (a) = 2;", "invalid assignment target");
+    expect_failure("missing declaration semicolon", "x := 1", "expected ';' after variable declaration");
+    expect_failure("missing declaration initializer", "x := ;", "expected expression");
+    expect_failure("reserved keyword rejected", "return 1;", "reserved");
+    expect_failure("missing closing brace", "{ x := 1;", "expected '}'");
+    expect_failure("stray closing brace", "}", "expected expression");
+    expect_failure("missing if paren", "if true print(1);", "expected '('");
+    expect_failure("missing while paren", "while true print(1);", "expected '('");
+
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_compile_error error;
+    bool compiled = compile_text("x := 1; { x := x + 1; print(x); } print(x);", &chunk, &constants, &error);
+    CHECK(compiled);
+    if (compiled) {
+        CHECK(constants.count == 2);
+        CHECK(chunk.count > 0);
+    }
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+}
+
+static void test_disassembler_new_opcodes(void) {
+    beize_chunk chunk;
+    beize_constant_array constants;
+    beize_compile_error error;
+    bool compiled = compile_text("if (true) print(1);", &chunk, &constants, &error);
+    CHECK(compiled);
+    if (compiled) {
+        FILE* file = tmpfile();
+        CHECK(file != NULL);
+        if (file != NULL) {
+            beize_disassemble_chunk(file, &chunk, &constants);
+            rewind(file);
+            char output[2048];
+            size_t read_count = fread(output, 1, sizeof(output) - 1, file);
+            output[read_count] = '\0';
+            CHECK(strstr(output, "OP_JUMP_IF_FALSE\t7 -> 11") != NULL);
+            CHECK(strstr(output, "OP_JUMP\t1 -> 12") != NULL);
+            CHECK(strstr(output, "OP_POP") != NULL);
+            CHECK(beize_disassemble_instruction(file, &chunk, &constants, 1) == 3);
+            fclose(file);
+        }
+    }
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+
+    compiled = compile_text("while (false) print(1);", &chunk, &constants, &error);
+    CHECK(compiled);
+    if (compiled) {
+        FILE* file = tmpfile();
+        CHECK(file != NULL);
+        if (file != NULL) {
+            beize_disassemble_chunk(file, &chunk, &constants);
+            rewind(file);
+            char output[2048];
+            size_t read_count = fread(output, 1, sizeof(output) - 1, file);
+            output[read_count] = '\0';
+            CHECK(strstr(output, "OP_JUMP_IF_FALSE\t7 -> 11") != NULL);
+            CHECK(strstr(output, "OP_LOOP\t11 -> 0") != NULL);
+            fclose(file);
+        }
+    }
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+
+    compiled = compile_text("x := 1; print(x); x = 2;", &chunk, &constants, &error);
+    CHECK(compiled);
+    if (compiled) {
+        FILE* file = tmpfile();
+        CHECK(file != NULL);
+        if (file != NULL) {
+            beize_disassemble_chunk(file, &chunk, &constants);
+            rewind(file);
+            char output[2048];
+            size_t read_count = fread(output, 1, sizeof(output) - 1, file);
+            output[read_count] = '\0';
+            CHECK(strstr(output, "OP_GET_LOCAL\t0") != NULL);
+            CHECK(strstr(output, "OP_SET_LOCAL\t0") != NULL);
+            fclose(file);
+        }
+    }
+    beize_chunk_free(&chunk);
+    beize_constant_array_free(&constants);
+
+    beize_chunk truncated;
+    beize_chunk_init(&truncated);
+    CHECK(beize_chunk_append(&truncated, (uint8_t)BEIZE_OP_GET_LOCAL, 4) == 0);
+    FILE* truncated_file = tmpfile();
+    CHECK(truncated_file != NULL);
+    if (truncated_file != NULL) {
+        CHECK(beize_disassemble_instruction(truncated_file, &truncated, &constants, 0) == 1);
+        rewind(truncated_file);
+        char output[256];
+        size_t read_count = fread(output, 1, sizeof(output) - 1, truncated_file);
+        output[read_count] = '\0';
+        CHECK(strstr(output, "<truncated>") != NULL);
+        fclose(truncated_file);
+    }
+    beize_chunk_free(&truncated);
+
+    beize_chunk_init(&truncated);
+    CHECK(beize_chunk_append(&truncated, (uint8_t)BEIZE_OP_JUMP_IF_FALSE, 5) == 0);
+    CHECK(beize_chunk_append(&truncated, 0, 5) == 0);
+    truncated_file = tmpfile();
+    CHECK(truncated_file != NULL);
+    if (truncated_file != NULL) {
+        CHECK(beize_disassemble_instruction(truncated_file, &truncated, &constants, 0) == 1);
+        rewind(truncated_file);
+        char output[256];
+        size_t read_count = fread(output, 1, sizeof(output) - 1, truncated_file);
+        output[read_count] = '\0';
+        CHECK(strstr(output, "<truncated>") != NULL);
+        fclose(truncated_file);
+    }
+    beize_chunk_free(&truncated);
+}
+
+static void test_limits_and_overflow(void) {
+    char* source = (char*)malloc(8192);
+    CHECK(source != NULL);
+    if (source != NULL) {
+        size_t length = 0;
+        for (int i = 0; i < 256; i++) {
+            int written = snprintf(source + length, 8192 - length, "x%d := null;\n", i);
+            CHECK(written > 0);
+            if (written > 0) {
+                length += (size_t)written;
+            }
+        }
+        beize_chunk chunk;
+        beize_constant_array constants;
+        beize_compile_error error;
+        bool compiled = compile_bytes((const uint8_t*)source, length, &chunk, &constants, &error);
+        CHECK(compiled);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+
+        int written = snprintf(source + length, 8192 - length, "x256 := null;\n");
+        CHECK(written > 0);
+        if (written > 0) {
+            length += (size_t)written;
+        }
+        compiled = compile_bytes((const uint8_t*)source, length, &chunk, &constants, &error);
+        CHECK(!compiled);
+        CHECK(error.message != NULL && strstr(error.message, "too many locals") != NULL);
+        check_outputs_empty("max locals overflow", &chunk, &constants);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        free(source);
+    }
+
+    char* nested = (char*)malloc(300);
+    CHECK(nested != NULL);
+    if (nested != NULL) {
+        for (int i = 0; i < 128; i++) {
+            nested[i] = '{';
+            nested[128 + i] = '}';
+        }
+        nested[256] = '\0';
+        beize_chunk chunk;
+        beize_constant_array constants;
+        beize_compile_error error;
+        bool compiled = compile_text(nested, &chunk, &constants, &error);
+        CHECK(compiled);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+
+        for (int i = 0; i < 129; i++) {
+            nested[i] = '{';
+            nested[129 + i] = '}';
+        }
+        nested[258] = '\0';
+        compiled = compile_text(nested, &chunk, &constants, &error);
+        CHECK(!compiled);
+        CHECK(error.message != NULL && strstr(error.message, "statement nesting too deep") != NULL);
+        check_outputs_empty("statement nesting overflow", &chunk, &constants);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        free(nested);
+    }
+
+    const int repeats = 14000;
+    size_t source_length = strlen("x := null; while (true) {") + (size_t)repeats * 6 + 2;
+    char* big = (char*)malloc(source_length);
+    CHECK(big != NULL);
+    if (big != NULL) {
+        size_t length = 0;
+        const char* prefix = "x := null; if (true) {";
+        for (size_t i = 0; prefix[i] != '\0'; i++) {
+            big[length++] = prefix[i];
+        }
+        for (int i = 0; i < repeats; i++) {
+            const char* statement = "x = x;";
+            for (size_t j = 0; statement[j] != '\0'; j++) {
+                big[length++] = statement[j];
+            }
+        }
+        big[length++] = '}';
+        big[length] = '\0';
+        beize_chunk chunk;
+        beize_constant_array constants;
+        beize_compile_error error;
+        bool compiled = compile_bytes((const uint8_t*)big, length, &chunk, &constants, &error);
+        CHECK(!compiled);
+        CHECK(error.message != NULL && strstr(error.message, "jump offset too large") != NULL);
+        check_outputs_empty("if jump offset overflow", &chunk, &constants);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+
+        length = 0;
+        const char* while_prefix = "x := null; while (true) {";
+        for (size_t i = 0; while_prefix[i] != '\0'; i++) {
+            big[length++] = while_prefix[i];
+        }
+        for (int i = 0; i < repeats; i++) {
+            const char* statement = "x = x;";
+            for (size_t j = 0; statement[j] != '\0'; j++) {
+                big[length++] = statement[j];
+            }
+        }
+        big[length++] = '}';
+        big[length] = '\0';
+        compiled = compile_bytes((const uint8_t*)big, length, &chunk, &constants, &error);
+        CHECK(!compiled);
+        CHECK(error.message != NULL && strstr(error.message, "loop offset too large") != NULL);
+        check_outputs_empty("while loop offset overflow", &chunk, &constants);
+        beize_chunk_free(&chunk);
+        beize_constant_array_free(&constants);
+        free(big);
+    }
+}
+
 static void test_error_recovery_and_cleanup(void) {
     const char* source = "1 +; print(2); @";
     beize_chunk chunk;
@@ -1091,8 +1478,8 @@ static void test_error_recovery_and_cleanup(void) {
 
     compiled = compile_text("=", &chunk, &constants, &error);
     CHECK(!compiled);
-    CHECK(error.message != NULL && strstr(error.message, "unexpected character") != NULL);
-    check_outputs_empty("illegal token cleanup", &chunk, &constants);
+    CHECK(error.message != NULL && strstr(error.message, "expected expression") != NULL);
+    check_outputs_empty("bare assignment token cleanup", &chunk, &constants);
     beize_chunk_free(&chunk);
     beize_constant_array_free(&constants);
 
@@ -1589,6 +1976,11 @@ int main(void) {
     test_constant_bounds();
     test_op_codes();
     test_disassembler();
+    test_new_lexer_tokens();
+    test_control_flow_bytecode();
+    test_local_errors();
+    test_disassembler_new_opcodes();
+    test_limits_and_overflow();
     test_error_recovery_and_cleanup();
     test_numeric_literal_length_limit();
     test_number_rounding();

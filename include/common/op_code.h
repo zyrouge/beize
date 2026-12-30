@@ -20,6 +20,11 @@ typedef enum {
     BEIZE_OP_POP,
     BEIZE_OP_PRINT,
     BEIZE_OP_RETURN,
+    BEIZE_OP_GET_LOCAL,
+    BEIZE_OP_SET_LOCAL,
+    BEIZE_OP_JUMP,
+    BEIZE_OP_JUMP_IF_FALSE,
+    BEIZE_OP_LOOP,
 } beize_op_code;
 
 const char* beize_op_code_name(beize_op_code op_code);
