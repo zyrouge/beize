@@ -1,33 +1,115 @@
-#include "disassembler.h"
+#include "compiler/disassembler.h"
 
 #include <stdio.h>
 
-#include "op_code.h"
+#include "common/op_code.h"
 
-void beize_disassemble_chunk(FILE* stream, beize_chunk* chunk) {
-    for (int offset = 0; offset < chunk->count;) {
-        offset += beize_disassemble_instruction(stream, chunk, offset);
+static void beize_disassemble_write_text(FILE* stream, const char* text) {
+    for (size_t i = 0; text[i] != '\0'; i++) {
+        fputc((unsigned char)text[i], stream);
     }
 }
 
-int beize_disassemble_instruction(FILE* stream, beize_chunk* chunk, int offset) {
-    uint8_t op_code = chunk->codes[offset];
-    uint8_t line = chunk->lines[offset];
-    switch (op_code) {
-        case BEIZE_OP_RETURN:
-            beize_disassemble_instruction_write(stream, "OP_RETURN", offset, line);
-            return 1;
+static void beize_disassemble_write_prefix(FILE* stream, int offset, int line, const char* name) {
+    fprintf(stream, "%04d\t%d\t", offset, line);
+    beize_disassemble_write_text(stream, name);
+}
 
+static void beize_disassemble_write_escaped_byte(FILE* stream, uint8_t byte) {
+    switch (byte) {
+        case 0x00:
+            beize_disassemble_write_text(stream, "\\0");
+            return;
+        case '\\':
+            beize_disassemble_write_text(stream, "\\\\");
+            return;
+        case '\'':
+            beize_disassemble_write_text(stream, "\\'");
+            return;
+        case '"':
+            beize_disassemble_write_text(stream, "\\\"");
+            return;
+        case '\n':
+            beize_disassemble_write_text(stream, "\\n");
+            return;
+        case '\r':
+            beize_disassemble_write_text(stream, "\\r");
+            return;
+        case '\t':
+            beize_disassemble_write_text(stream, "\\t");
+            return;
+        case '\f':
+            beize_disassemble_write_text(stream, "\\f");
+            return;
+        case '\b':
+            beize_disassemble_write_text(stream, "\\b");
+            return;
+        case '\v':
+            beize_disassemble_write_text(stream, "\\v");
+            return;
         default:
-            beize_disassemble_instruction_write(stream, "OP_?", offset, line);
-            return 1;
+            if (byte >= 0x20 && byte <= 0x7E) {
+                fputc((int)byte, stream);
+            } else {
+                fprintf(stream, "\\x%02X", (unsigned int)byte);
+            }
+            return;
     }
 }
 
-static void beize_disassemble_instruction_write(FILE* stream, const char* op_code_name, int offset, int line) {
-    vfprintf(stream, "%s\t%d\t%d\n", op_code_name, offset, line);
+static int beize_disassemble_constant_instruction(FILE* stream, const beize_chunk* chunk, const beize_constant_array* constants, int offset) {
+    int line = chunk->lines[offset];
+    beize_disassemble_write_prefix(stream, offset, line, beize_op_code_name(BEIZE_OP_CONSTANT));
+    if (offset + 1 >= chunk->count) {
+        beize_disassemble_write_text(stream, "\t<truncated>\n");
+        return 1;
+    }
+    int index = (int)chunk->codes[offset + 1];
+    fprintf(stream, "\t%d", index);
+    if (constants != NULL && index < constants->count) {
+        const beize_constant* constant = &constants->constants[index];
+        beize_disassemble_write_text(stream, "\t");
+        if (constant->type == BEIZE_CONSTANT_NUMBER) {
+            fprintf(stream, "%.17g", constant->as.number);
+        } else if (constant->type == BEIZE_CONSTANT_STRING) {
+            fputc('"', stream);
+            for (size_t i = 0; i < constant->as.string.length; i++) {
+                beize_disassemble_write_escaped_byte(stream, constant->as.string.bytes[i]);
+            }
+            fputc('"', stream);
+        } else {
+            beize_disassemble_write_text(stream, "<unknown>");
+        }
+    } else {
+        beize_disassemble_write_text(stream, "\t<invalid constant>");
+    }
+    fputc('\n', stream);
+    return 2;
 }
 
-static void beize_disassemble_instruction_write_extra(FILE* stream, const char* op_code_name, int offset, int line, const char* extra) {
-    vfprintf(stream, "%s\t%d\t%d\t%s\n", op_code_name, offset, line, extra);
+void beize_disassemble_chunk(FILE* stream, const beize_chunk* chunk, const beize_constant_array* constants) {
+    if (stream == NULL || chunk == NULL) {
+        return;
+    }
+    for (int offset = 0; offset < chunk->count;) {
+        int size = beize_disassemble_instruction(stream, chunk, constants, offset);
+        if (size <= 0) {
+            break;
+        }
+        offset += size;
+    }
+}
+
+int beize_disassemble_instruction(FILE* stream, const beize_chunk* chunk, const beize_constant_array* constants, int offset) {
+    if (stream == NULL || chunk == NULL || offset < 0 || offset >= chunk->count) {
+        return 0;
+    }
+    uint8_t op_code = chunk->codes[offset];
+    if (op_code == (uint8_t)BEIZE_OP_CONSTANT) {
+        return beize_disassemble_constant_instruction(stream, chunk, constants, offset);
+    }
+    int line = chunk->lines[offset];
+    beize_disassemble_write_prefix(stream, offset, line, beize_op_code_name((beize_op_code)op_code));
+    fputc('\n', stream);
+    return 1;
 }

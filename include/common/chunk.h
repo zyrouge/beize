@@ -1,6 +1,7 @@
 #ifndef BEIZE_CHUNK
+#define BEIZE_CHUNK
 
-#include "types.h"
+#include "common/types.h"
 
 typedef struct {
     int count;
@@ -13,6 +14,6 @@ void beize_chunk_init(beize_chunk* chunk);
 
 void beize_chunk_free(beize_chunk* chunk);
 
-void beize_chunk_append(beize_chunk* chunk, uint8_t code, int line);
+int beize_chunk_append(beize_chunk* chunk, uint8_t code, int line);
 
 #endif
